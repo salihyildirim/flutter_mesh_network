@@ -1,0 +1,433 @@
+import 'dart:async';
+
+import 'package:flutter_mesh_network/flutter_mesh_network.dart';
+import 'package:flutter_mesh_network/src/transport/transport_selector.dart';
+import 'package:flutter_test/flutter_test.dart';
+
+import 'support/fake_air.dart';
+
+List<int> key([int seed = 1]) => List.generate(32, (i) => (i * 7 + seed) % 256);
+
+void main() {
+  late FakeAir air;
+  final nodes = <Node>[];
+
+  Future<List<Node>> network(List<String> ids, {MeshConfig config = const MeshConfig()}) async {
+    final created = [for (final id in ids) Node(air, id, config: config)];
+    nodes.addAll(created);
+    for (final n in created) {
+      await n.start();
+    }
+    return created;
+  }
+
+  void chain(List<Node> ns) {
+    for (var i = 0; i + 1 < ns.length; i++) {
+      air.link(ns[i].radio, ns[i + 1].radio);
+    }
+  }
+
+  setUp(() => air = FakeAir());
+
+  tearDown(() async {
+    for (final n in nodes) {
+      await n.mesh.dispose();
+    }
+    nodes.clear();
+  });
+
+  group('flooding', () {
+    test('a message crosses a chain of relays once per node', () async {
+      final ns = await network(['a', 'b', 'c', 'd']);
+      chain(ns);
+      await ns[0].mesh.sendText('merhaba');
+      await settle();
+      for (final n in ns.skip(1)) {
+        expect(n.received.single.payload, 'merhaba', reason: n.id);
+      }
+      expect(ns[3].received.single.hopCount, 2);
+      expect(ns[3].received.single.visitedNodes, ['a', 'b', 'c']);
+      expect(ns[0].received, isEmpty, reason: 'the echo of an own message is dropped');
+    });
+
+    test('copies arriving over several paths are delivered once', () async {
+      final ns = await network(['a', 'b', 'c', 'd']);
+      for (var i = 0; i < ns.length; i++) {
+        for (var j = i + 1; j < ns.length; j++) {
+          air.link(ns[i].radio, ns[j].radio);
+        }
+      }
+      await ns[0].mesh.sendText('tek');
+      await settle();
+      for (final n in ns.skip(1)) {
+        expect(n.received, hasLength(1), reason: n.id);
+      }
+    });
+
+    test('relays never send a message back to the nodes it came through', () async {
+      final ns = await network(['a', 'b']);
+      chain(ns);
+      await ns[0].mesh.sendText('x');
+      await settle();
+      expect(ns[1].radio.broadcasts, 1, reason: 'b tries once…');
+      expect(ns[1].radio.frames, isEmpty, reason: '…and writes nothing: a already has it');
+      expect(ns[0].received, isEmpty);
+    });
+
+    test('a relay stops at its own hop limit', () async {
+      final ns = await network(['a', 'b', 'c', 'd'], config: const MeshConfig(maxHops: 1));
+      chain(ns);
+      await ns[0].mesh.sendText('yakın');
+      await settle();
+      expect(ns[1].received, hasLength(1));
+      expect(ns[2].received, hasLength(1), reason: 'relayed once by b');
+      expect(ns[3].received, isEmpty, reason: 'c may not relay again');
+    });
+
+    test('a node with a smaller hop limit still receives; it just stops relaying', () async {
+      final far = Node(air, 'd', config: const MeshConfig(maxHops: 1));
+      nodes.add(far);
+      await far.start();
+      final ns = await network(['a', 'b', 'c']);
+      chain([...ns, far]);
+      await ns[0].mesh.sendText('uzak', targetId: 'd');
+      await settle();
+      expect(far.received.single.hopCount, 2);
+    });
+
+    test('directed messages are relayed but only the target reports them', () async {
+      final ns = await network(['a', 'b', 'c']);
+      chain(ns);
+      await ns[0].mesh.sendText('sana', targetId: 'c');
+      await settle();
+      expect(ns[1].received, isEmpty, reason: 'b relays without reporting');
+      expect(ns[2].received.single.targetId, 'c');
+    });
+  });
+
+  group('store and forward', () {
+    test('a message sent with nobody in range goes out when a peer appears', () async {
+      final ns = await network(['a', 'b']);
+      await ns[0].mesh.sendSos(latitude: 39.9, longitude: 32.8);
+      expect(ns[0].mesh.pendingCount, 1);
+      expect(ns[0].radio.urgent, isTrue, reason: 'discovery hunts while something waits');
+
+      air.link(ns[0].radio, ns[1].radio);
+      ns[0].radio.sight(ns[1].radio);
+      await settle();
+      expect(ns[1].received.single.type, MessageType.sos);
+      expect(ns[0].mesh.pendingCount, 0);
+      expect(ns[0].radio.urgent, isFalse);
+    });
+
+    test('a relay with nobody further keeps the message for later', () async {
+      final ns = await network(['a', 'b', 'c']);
+      air.link(ns[0].radio, ns[1].radio);
+      await ns[0].mesh.sendText('ilet');
+      await settle();
+      expect(ns[1].mesh.pendingCount, 1);
+      air.link(ns[1].radio, ns[2].radio);
+      ns[1].radio.sight(ns[2].radio);
+      await settle();
+      expect(ns[2].received.single.payload, 'ilet');
+    });
+
+    test('a delivered message is still offered to peers that appear later', () async {
+      final ns = await network(['a', 'b', 'c']);
+      air.link(ns[0].radio, ns[1].radio);
+      await ns[0].mesh.sendText('herkese');
+      await settle();
+      expect(ns[1].received, hasLength(1));
+      expect(ns[0].mesh.pendingCount, 0, reason: 'reached someone');
+
+      await Future<void>.delayed(const Duration(milliseconds: 2100)); // sighting flush gap
+      air.link(ns[0].radio, ns[2].radio);
+      ns[0].radio.sight(ns[2].radio);
+      await settle();
+      expect(ns[2].received.single.payload, 'herkese');
+      expect(ns[1].received, hasLength(1), reason: 'b is not written to again');
+    });
+
+    test('a peer sighted right after another is served when the flush gap ends', () async {
+      final ns = await network(['a', 'b', 'c']);
+      await ns[0].mesh.sendSos(latitude: 1, longitude: 2); // nobody in range: queued
+      air.link(ns[0].radio, ns[1].radio);
+      ns[0].radio.sight(ns[1].radio); // flushes now
+      await settle();
+      expect(ns[1].received, hasLength(1));
+
+      air.link(ns[0].radio, ns[2].radio);
+      ns[0].radio.sight(ns[2].radio); // inside the gap: coalesced, not dropped
+      await settle();
+      expect(ns[2].received, isEmpty, reason: 'the gap still holds back a broadcast storm');
+      await Future<void>.delayed(const Duration(milliseconds: 2100));
+      await settle();
+      expect(ns[2].received.single.type, MessageType.sos, reason: 'one flush when the gap ends');
+      expect(ns[1].received, hasLength(1), reason: 'b is not written to again');
+    });
+
+    test('a peer that appears during a slow flush gets another round', () async {
+      final ns = await network(['a', 'b', 'c']);
+      await ns[0].mesh.sendSos(latitude: 1, longitude: 2);
+      final gate = ns[0].radio.gate = Completer<void>();
+      air.link(ns[0].radio, ns[1].radio);
+      ns[0].radio.sight(ns[1].radio); // flush starts; its write to b stalls
+      await settle();
+      await Future<void>.delayed(const Duration(milliseconds: 2100));
+      air.link(ns[0].radio, ns[2].radio);
+      ns[0].radio.sight(ns[2].radio); // arrives while the flush is still writing
+      ns[0].radio.gate = null;
+      gate.complete();
+      await settle();
+      expect(ns[1].received, hasLength(1));
+      expect(ns[2].received.single.type, MessageType.sos,
+          reason: 'c missed the first round: the flush runs once more');
+    });
+
+    test('live messages survive stop and start', () async {
+      final ns = await network(['a', 'b']);
+      await ns[0].mesh.sendSos(latitude: 1, longitude: 2);
+      await ns[0].mesh.stop();
+      await ns[0].start();
+      expect(ns[0].mesh.pendingCount, 1, reason: 'restored from the store');
+      air.link(ns[0].radio, ns[1].radio);
+      ns[0].radio.sight(ns[1].radio);
+      await settle();
+      expect(ns[1].received.single.type, MessageType.sos);
+    });
+  });
+
+  group('network key', () {
+    test('only devices with the same key take part', () async {
+      final team = await network(['a', 'b'], config: MeshConfig(networkKey: key()));
+      final outsider = await network(['x'], config: MeshConfig(networkKey: key(2)));
+      final open = await network(['y']);
+      air
+        ..link(team[0].radio, team[1].radio)
+        ..link(team[0].radio, outsider[0].radio)
+        ..link(team[0].radio, open[0].radio);
+      await team[0].mesh.sendText('gizli');
+      await settle();
+      expect(team[1].received.single.payload, 'gizli');
+      expect(outsider[0].received, isEmpty);
+      expect(open[0].received, isEmpty);
+      expect(team[0].mesh.isSealed, isTrue);
+
+      await open[0].mesh.sendText('sahte');
+      await settle();
+      expect(team[0].received, isEmpty, reason: 'unsealed messages are not accepted');
+    });
+
+    test('clocks: devices further apart than maxClockSkew do not hear each other', () async {
+      Future<Node> device(String id, Duration off, Duration skew) async {
+        final n = Node(air, id,
+            config: MeshConfig(maxClockSkew: skew), clock: () => DateTime.now().add(off));
+        nodes.add(n);
+        await n.start();
+        return n;
+      }
+
+      // Two hours apart, one tolerated: each side sees the other's messages as
+      // too far in the future (or, the other way, still fresh enough).
+      final a = await device('a', Duration.zero, const Duration(hours: 1));
+      final late = await device('b', const Duration(hours: -2), const Duration(hours: 1));
+      air.link(a.radio, late.radio);
+      await a.mesh.sendCommand('ileri');
+      await settle();
+      expect(late.received, isEmpty, reason: 'created 2 h in the future by its clock');
+
+      // With a wider tolerance the same pair talks (the app judges the time).
+      final c = await device('c', Duration.zero, const Duration(hours: 48));
+      final d = await device('d', const Duration(hours: -20), const Duration(hours: 48));
+      air.link(c.radio, d.radio);
+      await c.mesh.sendCommand('ileri');
+      await d.mesh.sendCommand('geri');
+      await settle();
+      expect(d.received.single.payload, 'ileri');
+      expect(c.received.single.payload, 'geri');
+      expect(c.received.single.createdAt.isBefore(DateTime.now().subtract(const Duration(hours: 19))),
+          isTrue,
+          reason: 'dated by the sender\'s clock');
+    });
+
+    test('a wrong key length is refused when the network is created', () {
+      expect(
+          () => MeshNetwork.custom(config: MeshConfig(networkKey: key().sublist(0, 16)), transports: []),
+          throwsArgumentError);
+    });
+  });
+
+  group('nodes', () {
+    test('a sighting counts as a neighbour; a message names the node', () async {
+      final ns = await network(['a', 'b']);
+      chain(ns);
+      ns[1].radio.sight(ns[0].radio);
+      await settle();
+      expect(ns[1].mesh.neighborCount, 1);
+      expect(ns[1].mesh.knownNodes, isEmpty, reason: 'a token alone has no name');
+
+      await ns[0].mesh.broadcastLocation(latitude: 41.0, longitude: 29.0);
+      await settle();
+      final a = ns[1].mesh.knownNodes['a']!;
+      expect([a.name, a.latitude, a.longitude], ['User a', 41.0, 29.0]);
+
+      ns[1].radio.sight(ns[0].radio, rssi: -42);
+      await settle();
+      expect(ns[1].mesh.knownNodes['a']!.signalStrength, -42,
+          reason: 'later sightings of the token update the named node');
+      expect(ns[1].mesh.neighborCount, 1, reason: 'token and owner are one neighbour');
+    });
+
+    test('an SOS stays until it is cancelled', () async {
+      final ns = await network(['a', 'b']);
+      chain(ns);
+      await ns[0].mesh.sendSos(latitude: 39.9, longitude: 32.8);
+      expect(ns[0].mesh.strategy, TransportStrategy.emergency);
+      await settle();
+      expect(ns[1].mesh.knownNodes['a']!.status, NodeStatus.sos);
+
+      await ns[0].mesh.broadcastLocation(latitude: 39.91, longitude: 32.81);
+      await settle();
+      expect(ns[1].mesh.knownNodes['a']!.status, NodeStatus.sos,
+          reason: 'routine traffic does not clear a distress marker');
+
+      await ns[0].mesh.cancelSos();
+      await settle();
+      expect(ns[1].mesh.knownNodes['a']!.status, NodeStatus.active);
+      expect(ns[0].mesh.strategy, TransportStrategy.balanced);
+    });
+
+    test('a late copy of an old SOS does not undo its newer cancellation', () async {
+      final ns = await network(['a', 'b']);
+      await ns[0].mesh.sendSos(latitude: 1, longitude: 1);
+      await Future<void>.delayed(const Duration(milliseconds: 5));
+      await ns[0].mesh.cancelSos();
+      // Nobody in range: both wait. When b appears the newer cancel goes
+      // first and the old SOS after it.
+      air.link(ns[0].radio, ns[1].radio);
+      ns[0].radio.sight(ns[1].radio);
+      await settle();
+      expect(ns[1].received.map((m) => m.type).toList(),
+          [MessageType.sosCancel, MessageType.sos]);
+      expect(ns[1].mesh.knownNodes['a']!.status, NodeStatus.active);
+    });
+  });
+
+  group('lifecycle and limits', () {
+    test('sending before start or after stop fails loudly', () async {
+      final n = Node(air, 'a');
+      nodes.add(n);
+      expect(() => n.mesh.sendText('x'), throwsStateError);
+      await n.start();
+      await n.mesh.stop();
+      expect(() => n.mesh.sendText('x'), throwsStateError);
+      await n.start();
+      expect(n.mesh.isRunning, isTrue, reason: 'a stopped mesh can start again');
+    });
+
+    test('payloads over the limit are refused; empty user ids too', () async {
+      final ns = await network(['a'], config: const MeshConfig(maxPayloadBytes: 8));
+      expect(() => ns[0].mesh.sendText('çok uzun mesaj'), throwsArgumentError);
+      expect(() => ns[0].mesh.start(userId: '', userName: 'x'), throwsArgumentError);
+      expect(() => ns[0].mesh.sendSos(latitude: 91, longitude: 0), throwsArgumentError);
+    });
+
+    test('overlapping start and stop calls leave a consistent state', () async {
+      final n = Node(air, 'a');
+      nodes.add(n);
+      await Future.wait([n.start(), n.mesh.stop(), n.start()]);
+      expect(n.mesh.isRunning, isTrue);
+      expect(n.radio.active, isTrue);
+    });
+
+    test('active transports are reported when the radio goes and when it is back', () async {
+      final ns = await network(['a']);
+      final changes = <List<TransportType>>[];
+      final sub = ns[0].mesh.onActiveTransportsChanged.listen(changes.add);
+      ns[0].radio.active = false; // Bluetooth off
+      await settle();
+      ns[0].radio.active = true; // back, and re-established
+      await settle();
+      ns[0].radio.active = true; // no change, no event
+      await settle();
+      expect(changes, [<TransportType>[], [TransportType.ble]]);
+      // Cancels at once, as a plain Future<void> (onTimeout's type must fit).
+      await sub.cancel().timeout(const Duration(seconds: 1), onTimeout: () {});
+    });
+
+    test('dispose during traffic is safe and final', () async {
+      final ns = await network(['a', 'b']);
+      chain(ns);
+      final sending = ns[0].mesh.sendText('son');
+      await ns[1].mesh.dispose();
+      await sending;
+      await settle();
+      expect(() => ns[1].start(), throwsStateError);
+    });
+
+    test('history is kept in memory when persistence is off', () async {
+      final ns = await network(['a', 'b'], config: const MeshConfig(persistData: false));
+      chain(ns);
+      await ns[0].mesh.sendText('bir');
+      await settle();
+      final history = await ns[1].mesh.getMessages();
+      expect(history.single.payload, 'bir');
+    });
+  });
+
+  group('TransportSelector', () {
+    const selector = TransportSelector();
+    final both = {TransportType.ble, TransportType.nearby};
+    MeshMessage msg(MessagePriority p) => MeshMessage(
+          id: 'x',
+          senderId: 'a',
+          senderName: '',
+          type: MessageType.text,
+          priority: p,
+          payload: '',
+          createdAt: DateTime(2026),
+          expiresAt: DateTime(2027),
+        );
+
+    test('saving power means BLE only, unless it is critical', () {
+      expect(
+          selector.select(
+              message: msg(MessagePriority.normal),
+              strategy: TransportStrategy.lowPower,
+              batteryLevel: null,
+              running: both),
+          [TransportType.ble]);
+      expect(
+          selector.select(
+              message: msg(MessagePriority.normal),
+              strategy: TransportStrategy.balanced,
+              batteryLevel: 0.1,
+              running: both),
+          [TransportType.ble]);
+      expect(
+          selector.select(
+              message: msg(MessagePriority.critical),
+              strategy: TransportStrategy.lowPower,
+              batteryLevel: 0.05,
+              running: both),
+          [TransportType.ble, TransportType.nearby]);
+    });
+
+    test('a message is never left without a road', () {
+      expect(
+          selector.select(
+              message: msg(MessagePriority.low),
+              strategy: TransportStrategy.lowPower,
+              batteryLevel: 0.05,
+              running: {TransportType.nearby}),
+          [TransportType.nearby]);
+      expect(
+          selector.select(
+              message: msg(MessagePriority.low),
+              strategy: TransportStrategy.balanced,
+              batteryLevel: null,
+              running: const {}),
+          isEmpty);
+    });
+  });
+}

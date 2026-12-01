@@ -1,176 +1,106 @@
-import Foundation
 import CoreBluetooth
 import Flutter
+import Foundation
 
-/// BLE Peripheral handler — GATT server + advertising via CoreBluetooth.
+/// BLE peripheral (CoreBluetooth): advertises this node and runs the GATT
+/// service that peers write mesh frames to. Every chunk written to the TX
+/// characteristic goes to Dart as raw bytes (`onBleData`); framing,
+/// decryption and validation happen there, in one tested place.
 ///
-/// Exposes a Nordic UART Service (NUS) so that remote centrals can write
-/// mesh messages to the TX characteristic and receive notifications on RX.
+/// iOS cannot put service data in an advertisement, so the node token rides
+/// in the local name. While the app is in the background iOS drops the
+/// local name and moves the service UUID into an "overflow" area that only
+/// other iOS devices can see: a backgrounded iOS node is invisible to
+/// Android peers. All state is touched on the main queue.
 final class BlePeripheralHandler: NSObject {
 
-    // MARK: - UUIDs (Nordic UART Service based)
-
-    private let serviceUUID  = CBUUID(string: "6E400001-B5A3-F393-E0A9-E50E24DCCA9E")
-    private let txCharUUID   = CBUUID(string: "6E400002-B5A3-F393-E0A9-E50E24DCCA9E") // Central writes here
-    private let rxCharUUID   = CBUUID(string: "6E400003-B5A3-F393-E0A9-E50E24DCCA9E") // Peripheral notifies here
-
-    private static let peerPrefix = "MSH_"
-
-    // MARK: - Properties
-
-    private var peripheralManager: CBPeripheralManager?
-    private weak var methodChannel: FlutterMethodChannel?
-
-    private var rxCharacteristic: CBMutableCharacteristic?
-
-    private var isAdvertising = false
-    private var isGattRunning = false
-    private var userName: String = ""
-    private var latitude: Double?
-    private var longitude: Double?
-
-    /// Centrals currently subscribed to the RX (notify) characteristic.
-    private var subscribedCentrals: [CBCentral] = []
-
-    /// Chunked incoming data buffer keyed by central identifier.
-    private var incomingBuffers: [UUID: Data] = [:]
-
-    /// Set when startAdvertising is called before the peripheral is powered on.
-    private var pendingAdvertise = false
-
-    // MARK: - Channel Setup
+    private weak var channel: FlutterMethodChannel?
+    private var manager: CBPeripheralManager?
+    private var service: CBMutableService?
+    private var txUUID: CBUUID?
+    private var localName = ""
+    private var advertising = false
+    private var serving = false
+    private var logging = false
 
     func setMethodChannel(_ channel: FlutterMethodChannel) {
-        methodChannel = channel
+        self.channel = channel
     }
 
-    // MARK: - Public API
-
-    func initialize() -> Bool {
-        peripheralManager = CBPeripheralManager(delegate: self, queue: nil)
-        return true
-    }
-
-    func startGattServer() -> Bool {
-        guard let pm = peripheralManager, pm.state == .poweredOn else {
-            NSLog("[MeshBle] Peripheral manager not ready")
-            return false
-        }
-
-        let txCharacteristic = CBMutableCharacteristic(
-            type: txCharUUID,
+    /// Returns `false` only when the arguments are unusable; whether the
+    /// peripheral actually came up arrives through `onPeripheralState`.
+    func start(arguments: [String: Any]) -> Bool {
+        stop()
+        guard let serviceId = arguments["serviceUuid"] as? String,
+              let txId = arguments["txUuid"] as? String,
+              let name = arguments["localName"] as? String,
+              Self.isUuid(serviceId), Self.isUuid(txId) else { return false }
+        logging = arguments["logging"] as? Bool ?? false
+        localName = name
+        let tx = CBMutableCharacteristic(
+            type: CBUUID(string: txId),
             properties: [.write, .writeWithoutResponse],
             value: nil,
             permissions: [.writeable]
         )
-
-        rxCharacteristic = CBMutableCharacteristic(
-            type: rxCharUUID,
-            properties: [.read, .notify],
-            value: nil,
-            permissions: [.readable]
+        let svc = CBMutableService(type: CBUUID(string: serviceId), primary: true)
+        svc.characteristics = [tx]
+        service = svc
+        txUUID = tx.uuid
+        manager = CBPeripheralManager(
+            delegate: self,
+            queue: nil,
+            options: [CBPeripheralManagerOptionShowPowerAlertKey: false]
         )
-
-        let service = CBMutableService(type: serviceUUID, primary: true)
-        service.characteristics = [txCharacteristic, rxCharacteristic!]
-
-        pm.add(service)
-        isGattRunning = true
-        NSLog("[MeshBle] GATT Server started")
         return true
-    }
-
-    func startAdvertising(name: String, lat: Double?, lng: Double?) -> Bool {
-        userName = name
-        latitude = lat
-        longitude = lng
-
-        guard let pm = peripheralManager else { return false }
-
-        if pm.state != .poweredOn {
-            pendingAdvertise = true
-            return false
-        }
-
-        doStartAdvertising()
-        return true
-    }
-
-    func stopAdvertising() {
-        peripheralManager?.stopAdvertising()
-        isAdvertising = false
-        NSLog("[MeshBle] Advertising stopped")
-    }
-
-    func updateAdvertising(lat: Double?, lng: Double?) {
-        latitude = lat
-        longitude = lng
-
-        if isAdvertising {
-            doStartAdvertising()
-        }
-    }
-
-    func notifyAllSubscribers(data: Data) -> Int {
-        guard let rx = rxCharacteristic, !subscribedCentrals.isEmpty else { return 0 }
-
-        let sent = peripheralManager?.updateValue(
-            data,
-            for: rx,
-            onSubscribedCentrals: nil
-        ) ?? false
-
-        let count = sent ? subscribedCentrals.count : 0
-        NSLog("[MeshBle] Notified %d/%d subscribers", count, subscribedCentrals.count)
-        return count
-    }
-
-    func getState() -> [String: Any] {
-        return [
-            "isAdvertising": isAdvertising,
-            "isGattRunning": isGattRunning,
-            "connectedCount": subscribedCentrals.count,
-            "subscribedCount": subscribedCentrals.count
-        ]
     }
 
     func stop() {
-        stopAdvertising()
-        peripheralManager?.removeAllServices()
-        subscribedCentrals.removeAll()
-        incomingBuffers.removeAll()
-        isGattRunning = false
-        NSLog("[MeshBle] BLE Peripheral stopped")
+        if let manager = manager {
+            manager.delegate = nil
+            if manager.isAdvertising { manager.stopAdvertising() }
+            manager.removeAllServices()
+        }
+        manager = nil
+        service = nil
+        txUUID = nil
+        advertising = false
+        serving = false
+        report()
     }
 
     // MARK: - Helpers
 
-    private func doStartAdvertising() {
-        guard let pm = peripheralManager else { return }
-
-        if pm.isAdvertising {
-            pm.stopAdvertising()
-        }
-
-        let advertisementData: [String: Any] = [
-            CBAdvertisementDataLocalNameKey: "\(Self.peerPrefix)\(userName)",
-            CBAdvertisementDataServiceUUIDsKey: [serviceUUID]
-        ]
-
-        pm.startAdvertising(advertisementData)
-        NSLog("[MeshBle] Advertising started: %@%@", Self.peerPrefix, userName)
-    }
-
-    private func invokeFlutter(_ method: String, arguments: Any? = nil) {
-        DispatchQueue.main.async { [weak self] in
-            self?.methodChannel?.invokeMethod(method, arguments: arguments)
+    /// Adds the service once the radio is on, then advertises once the
+    /// service is in place (each step continues from its delegate callback).
+    private func bringUp() {
+        guard let manager = manager, manager.state == .poweredOn, let service = service else { return }
+        if !serving {
+            manager.add(service)
+        } else if !advertising, !manager.isAdvertising {
+            manager.startAdvertising([
+                CBAdvertisementDataLocalNameKey: localName,
+                CBAdvertisementDataServiceUUIDsKey: [service.uuid],
+            ])
         }
     }
 
-    private func isCompleteJson(_ str: String) -> Bool {
-        let trimmed = str.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard trimmed.hasPrefix("{") && trimmed.hasSuffix("}") else { return false }
-        return (try? JSONSerialization.jsonObject(with: Data(trimmed.utf8))) != nil
+    private func report() {
+        channel?.invokeMethod(
+            "onPeripheralState",
+            arguments: ["advertising": advertising, "serving": serving]
+        )
+    }
+
+    private func log(_ message: String) {
+        if logging { NSLog("[MeshBle] %@", message) }
+    }
+
+    /// CBUUID(string:) raises an Objective-C exception on malformed input,
+    /// which would take the app down; check first.
+    private static func isUuid(_ s: String) -> Bool {
+        let hex = s.replacingOccurrences(of: "-", with: "")
+        return [4, 8, 32].contains(hex.count) && hex.allSatisfy { $0.isHexDigit }
     }
 }
 
@@ -179,98 +109,60 @@ final class BlePeripheralHandler: NSObject {
 extension BlePeripheralHandler: CBPeripheralManagerDelegate {
 
     func peripheralManagerDidUpdateState(_ peripheral: CBPeripheralManager) {
-        let stateStr: String
-        switch peripheral.state {
-        case .poweredOn:
-            stateStr = "poweredOn"
-            if pendingAdvertise {
-                pendingAdvertise = false
-                doStartAdvertising()
-            }
-        case .poweredOff:
-            stateStr = "poweredOff"
-            isAdvertising = false
-            isGattRunning = false
-        case .unauthorized:  stateStr = "unauthorized"
-        case .unsupported:   stateStr = "unsupported"
-        case .resetting:     stateStr = "resetting"
-        case .unknown:       stateStr = "unknown"
-        @unknown default:    stateStr = "unknown"
-        }
-
-        NSLog("[MeshBle] Peripheral state: %@", stateStr)
-    }
-
-    func peripheralManagerDidStartAdvertising(
-        _ peripheral: CBPeripheralManager,
-        error: Error?
-    ) {
-        if let error = error {
-            NSLog("[MeshBle] Advertising failed: %@", error.localizedDescription)
-            isAdvertising = false
+        guard peripheral === manager else { return }
+        if peripheral.state == .poweredOn {
+            log("Powered on")
+            bringUp()
         } else {
-            NSLog("[MeshBle] Advertising confirmed started")
-            isAdvertising = true
+            log("Radio unavailable (state \(peripheral.state.rawValue))")
+            // Services and advertising die with the radio; bringUp() restores
+            // them when it comes back.
+            serving = false
+            advertising = false
+            report()
         }
-
-        invokeFlutter("onBleAdvertisingStarted", arguments: isAdvertising)
     }
 
-    func peripheralManager(
-        _ peripheral: CBPeripheralManager,
-        didReceiveWrite requests: [CBATTRequest]
-    ) {
+    func peripheralManager(_ peripheral: CBPeripheralManager, didAdd service: CBService, error: Error?) {
+        guard peripheral === manager else { return }
+        if let error = error {
+            log("Service failed: \(error.localizedDescription)")
+            serving = false
+            report()
+            return
+        }
+        serving = true
+        bringUp()
+    }
+
+    func peripheralManagerDidStartAdvertising(_ peripheral: CBPeripheralManager, error: Error?) {
+        guard peripheral === manager else { return }
+        advertising = error == nil
+        if let error = error {
+            log("Advertising failed: \(error.localizedDescription)")
+        } else {
+            log("Advertising")
+        }
+        report()
+    }
+
+    func peripheralManager(_ peripheral: CBPeripheralManager, didReceiveWrite requests: [CBATTRequest]) {
+        guard peripheral === manager, let first = requests.first else { return }
+        // A long (prepared) write arrives as several requests with offsets,
+        // in order; a normal write as one. Either way exactly one response
+        // goes out, to the first request.
+        let valid = requests.allSatisfy { $0.characteristic.uuid == txUUID && $0.value != nil }
+        guard valid else {
+            peripheral.respond(to: first, withResult: .requestNotSupported)
+            return
+        }
         for request in requests {
-            guard request.characteristic.uuid == txCharUUID,
-                  let value = request.value else {
-                peripheral.respond(to: request, withResult: .success)
-                continue
-            }
-
-            let centralId = request.central.identifier
-            var buffer = incomingBuffers[centralId] ?? Data()
-            buffer.append(value)
-
-            if let str = String(data: buffer, encoding: .utf8),
-               str.hasSuffix("\n\n") || isCompleteJson(str) {
-                let message = str.trimmingCharacters(in: .whitespacesAndNewlines)
-                incomingBuffers.removeValue(forKey: centralId)
-
-                NSLog("[MeshBle] Complete message from %@: %@...", centralId.uuidString, String(message.prefix(80)))
-
-                invokeFlutter("onBleMessageReceived", arguments: [
-                    "deviceId": centralId.uuidString,
-                    "data": message
-                ])
-            } else {
-                incomingBuffers[centralId] = buffer
-            }
-
-            peripheral.respond(to: request, withResult: .success)
+            guard let value = request.value, !value.isEmpty else { continue }
+            channel?.invokeMethod("onBleData", arguments: [
+                "deviceId": request.central.identifier.uuidString,
+                "data": FlutterStandardTypedData(bytes: value),
+            ])
         }
-    }
-
-    func peripheralManager(
-        _ peripheral: CBPeripheralManager,
-        central: CBCentral,
-        didSubscribeTo characteristic: CBCharacteristic
-    ) {
-        guard characteristic.uuid == rxCharUUID else { return }
-        subscribedCentrals.append(central)
-        NSLog("[MeshBle] Central subscribed: %@", central.identifier.uuidString)
-    }
-
-    func peripheralManager(
-        _ peripheral: CBPeripheralManager,
-        central: CBCentral,
-        didUnsubscribeFrom characteristic: CBCharacteristic
-    ) {
-        guard characteristic.uuid == rxCharUUID else { return }
-        subscribedCentrals.removeAll { $0.identifier == central.identifier }
-        NSLog("[MeshBle] Central unsubscribed: %@", central.identifier.uuidString)
-    }
-
-    func peripheralManagerIsReady(toUpdateSubscribers peripheral: CBPeripheralManager) {
-        NSLog("[MeshBle] Ready to update subscribers")
+        peripheral.respond(to: first, withResult: .success)
     }
 }

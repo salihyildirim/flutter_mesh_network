@@ -1,157 +1,95 @@
 import Flutter
 import UIKit
 
-/// Main plugin entry point for flutter_mesh_network on iOS.
-///
-/// Registers two MethodChannels and delegates calls to dedicated handlers:
-/// - `flutter_mesh_network/nearby` -> MeshConnectivityHandler (MultipeerConnectivity)
-/// - `flutter_mesh_network/ble`    -> BlePeripheralHandler   (CoreBluetooth)
+/// Plugin entry point. Two channels:
+/// - `flutter_mesh_network/ble`    → BlePeripheralHandler (CoreBluetooth)
+/// - `flutter_mesh_network/nearby` → MeshConnectivityHandler (MultipeerConnectivity)
 public class FlutterMeshNetworkPlugin: NSObject, FlutterPlugin {
 
-    private let meshHandler = MeshConnectivityHandler()
-    private let bleHandler = BlePeripheralHandler()
+    private let ble = BlePeripheralHandler()
+    private let mesh = MeshConnectivityHandler()
 
     public static func register(with registrar: FlutterPluginRegistrar) {
         let instance = FlutterMeshNetworkPlugin()
 
-        // --- Nearby (MultipeerConnectivity) channel ---
-        let nearbyChannel = FlutterMethodChannel(
-            name: "flutter_mesh_network/nearby",
-            binaryMessenger: registrar.messenger()
-        )
-        instance.meshHandler.setMethodChannel(nearbyChannel)
-        nearbyChannel.setMethodCallHandler(instance.handleNearbyCall)
-
-        // --- BLE Peripheral channel ---
         let bleChannel = FlutterMethodChannel(
             name: "flutter_mesh_network/ble",
             binaryMessenger: registrar.messenger()
         )
-        instance.bleHandler.setMethodChannel(bleChannel)
-        bleChannel.setMethodCallHandler(instance.handleBleCall)
+        instance.ble.setMethodChannel(bleChannel)
+        bleChannel.setMethodCallHandler(instance.handleBle)
 
-        // Keep the instance alive for the duration of the registrar.
-        registrar.addMethodCallDelegate(instance, channel: nearbyChannel)
+        let nearbyChannel = FlutterMethodChannel(
+            name: "flutter_mesh_network/nearby",
+            binaryMessenger: registrar.messenger()
+        )
+        instance.mesh.setMethodChannel(nearbyChannel)
+        nearbyChannel.setMethodCallHandler(instance.handleNearby)
+
+        // Keeps the instance alive for the registrar's lifetime. (The previous
+        // addMethodCallDelegate call replaced the nearby channel's handler
+        // with a stub, so the nearby transport never answered on iOS.)
+        registrar.publish(instance)
     }
 
-    // MARK: - FlutterPlugin (required but unused — routing happens via per-channel handlers)
-
-    public func handle(_ call: FlutterMethodCall, result: @escaping FlutterResult) {
-        // This is only called for the nearbyChannel because of addMethodCallDelegate.
-        // We route through handleNearbyCall instead, so this is a no-op fallback.
-        result(FlutterMethodNotImplemented)
+    public func detachFromEngine(for registrar: FlutterPluginRegistrar) {
+        ble.stop()
+        mesh.stop()
     }
 
-    // MARK: - Nearby Channel Handler
+    // MARK: - BLE
 
-    private func handleNearbyCall(_ call: FlutterMethodCall, result: @escaping FlutterResult) {
-        let args = call.arguments as? [String: Any] ?? [:]
-
+    private func handleBle(_ call: FlutterMethodCall, result: @escaping FlutterResult) {
         switch call.method {
-        case "isAvailable":
-            result(meshHandler.isAvailable())
-
-        case "publish":
-            let serviceName = args["serviceName"] as? String ?? "mesh-net"
-            let userId      = args["userId"] as? String ?? ""
-            let userName    = args["userName"] as? String ?? ""
-            let latitude    = args["latitude"] as? Double
-            let longitude   = args["longitude"] as? Double
-            result(meshHandler.startPublishing(
-                serviceName: serviceName,
-                userId: userId,
-                userName: userName,
-                latitude: latitude,
-                longitude: longitude
-            ))
-
-        case "subscribe":
-            let serviceName = args["serviceName"] as? String ?? "mesh-net"
-            result(meshHandler.startSubscribing(serviceName: serviceName))
-
-        case "sendMessage":
-            let peerId = args["peerId"] as? String ?? ""
-            let data   = args["data"] as? String ?? ""
-            result(meshHandler.sendMessage(peerId: peerId, data: data))
-
-        case "broadcastMessage":
-            let data = args["data"] as? String ?? ""
-            result(meshHandler.broadcastMessage(data: data))
-
-        case "measureDistance":
-            let peerId = args["peerId"] as? String ?? ""
-            if let distance = meshHandler.measureDistance(peerId: peerId) {
-                result(distance)
-            } else {
-                result(nil)
-            }
-
-        case "stopPublish":
-            meshHandler.stopPublish()
-            result(true)
-
-        case "stopSubscribe":
-            meshHandler.stopSubscribe()
-            result(true)
-
-        case "updateLocation":
-            let latitude  = args["latitude"] as? Double ?? 0
-            let longitude = args["longitude"] as? Double ?? 0
-            meshHandler.updateLocation(latitude: latitude, longitude: longitude)
-            result(true)
-
-        case "getPeers":
-            result(meshHandler.getPeers())
-
+        case "start":
+            result(ble.start(arguments: call.arguments as? [String: Any] ?? [:]))
         case "stop":
-            meshHandler.stop()
-            result(true)
-
+            ble.stop()
+            result(nil)
+        case "requestPermissions":
+            result(true) // CoreBluetooth asks the user itself on first use
         default:
             result(FlutterMethodNotImplemented)
         }
     }
 
-    // MARK: - BLE Channel Handler
+    // MARK: - Nearby (MultipeerConnectivity)
 
-    private func handleBleCall(_ call: FlutterMethodCall, result: @escaping FlutterResult) {
+    private func handleNearby(_ call: FlutterMethodCall, result: @escaping FlutterResult) {
         let args = call.arguments as? [String: Any] ?? [:]
-
         switch call.method {
-        case "initialize":
-            result(bleHandler.initialize())
-
-        case "startGattServer":
-            result(bleHandler.startGattServer())
-
-        case "startAdvertising":
-            let name = args["userName"] as? String ?? ""
-            let lat  = args["latitude"] as? Double
-            let lng  = args["longitude"] as? Double
-            result(bleHandler.startAdvertising(name: name, lat: lat, lng: lng))
-
-        case "stopAdvertising":
-            bleHandler.stopAdvertising()
-            result(true)
-
+        case "isAvailable":
+            mesh.logging = args["logging"] as? Bool ?? false
+            result(mesh.isAvailable())
+        case "publish":
+            result(mesh.startPublishing(
+                serviceName: args["serviceName"] as? String ?? "mesh-net",
+                userId: args["userId"] as? String ?? ""
+            ))
+        case "subscribe":
+            result(mesh.startSubscribing(serviceName: args["serviceName"] as? String ?? "mesh-net"))
+        case "sendMessage":
+            result(mesh.sendMessage(
+                peerId: args["peerId"] as? String ?? "",
+                data: args["data"] as? String ?? ""
+            ))
+        case "broadcastMessage":
+            result(mesh.broadcastMessage(data: args["data"] as? String ?? ""))
+        case "getPeers":
+            result(mesh.getPeers())
+        case "measureDistance":
+            result(nil) // MultipeerConnectivity exposes no distance or RSSI
         case "updateLocation":
-            let lat = args["latitude"] as? Double
-            let lng = args["longitude"] as? Double
-            bleHandler.updateAdvertising(lat: lat, lng: lng)
-            result(true)
-
-        case "notifyAll":
-            let data = args["data"] as? String ?? ""
-            let payload = data.data(using: .utf8) ?? Data()
-            result(bleHandler.notifyAllSubscribers(data: payload))
-
-        case "getState":
-            result(bleHandler.getState())
-
+            result(nil) // positions travel inside messages
+        case "stopPublish":
+            mesh.stopPublish()
+            result(nil)
+        case "stopSubscribe":
+            mesh.stopSubscribe()
+            result(nil)
         case "stop":
-            bleHandler.stop()
-            result(true)
-
+            mesh.stop()
+            result(nil)
         default:
             result(FlutterMethodNotImplemented)
         }

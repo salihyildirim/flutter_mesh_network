@@ -1,0 +1,108 @@
+import '../models/enums.dart';
+import '../models/mesh_message.dart';
+import '../models/mesh_node.dart';
+
+/// What the router keeps: message history (duplicate detection and
+/// store-and-forward across restarts) and the last known state of nodes.
+abstract interface class MeshStore {
+  /// Stores [message]; returns `false` when a message with its id exists.
+  Future<bool> insertMessage(MeshMessage message);
+
+  /// Whether a message with [id] is stored.
+  Future<bool> messageExists(String id);
+
+  /// Most recent messages first, optionally filtered by [types] (text and
+  /// SOS when `null`).
+  Future<List<MeshMessage>> getMessages({
+    int limit = 100,
+    List<MessageType>? types,
+  });
+
+  /// Messages whose lifetime has not ended at [now], highest priority and
+  /// newest first: what a restarted node keeps offering to peers.
+  Future<List<MeshMessage>> getLiveMessages(DateTime now, {int limit = 200});
+
+  /// Deletes messages created before [cutoff] (by the sender's clock);
+  /// returns how many. Rows live past their expiry so a replayed copy is
+  /// still recognised until it could no longer be accepted at all.
+  Future<int> deleteMessagesCreatedBefore(DateTime cutoff);
+
+  Future<void> upsertNode(MeshNode node);
+
+  Future<List<MeshNode>> getAllNodes();
+
+  /// Deletes nodes not seen since [cutoff]; returns how many.
+  Future<int> deleteNodesSeenBefore(DateTime cutoff);
+
+  Future<void> close();
+}
+
+/// Keeps everything in memory: nothing touches the disk. Survives
+/// `stop()`/`start()` within a process, not an app restart.
+class MemoryMeshStore implements MeshStore {
+  MemoryMeshStore({this.maxMessages = 2000});
+
+  /// Oldest messages are dropped beyond this many.
+  final int maxMessages;
+
+  final _messages = <String, MeshMessage>{};
+  final _nodes = <String, MeshNode>{};
+
+  @override
+  Future<bool> insertMessage(MeshMessage message) async {
+    if (_messages.containsKey(message.id)) return false;
+    _messages[message.id] = message;
+    if (_messages.length > maxMessages) _messages.remove(_messages.keys.first);
+    return true;
+  }
+
+  @override
+  Future<bool> messageExists(String id) async => _messages.containsKey(id);
+
+  @override
+  Future<List<MeshMessage>> getMessages({
+    int limit = 100,
+    List<MessageType>? types,
+  }) async {
+    final wanted = types ?? const [MessageType.text, MessageType.sos];
+    final list = _messages.values.where((m) => wanted.contains(m.type)).toList()
+      ..sort((a, b) => b.createdAt.compareTo(a.createdAt));
+    return list.take(limit).toList();
+  }
+
+  @override
+  Future<List<MeshMessage>> getLiveMessages(DateTime now, {int limit = 200}) async {
+    final list = _messages.values.where((m) => !m.isExpiredAt(now)).toList()
+      ..sort((a, b) {
+        final p = b.priority.index.compareTo(a.priority.index);
+        return p != 0 ? p : b.createdAt.compareTo(a.createdAt);
+      });
+    return list.take(limit).toList();
+  }
+
+  @override
+  Future<int> deleteMessagesCreatedBefore(DateTime cutoff) async {
+    final before = _messages.length;
+    _messages.removeWhere((_, m) => m.createdAt.isBefore(cutoff));
+    return before - _messages.length;
+  }
+
+  @override
+  Future<void> upsertNode(MeshNode node) async => _nodes[node.id] = node;
+
+  @override
+  Future<List<MeshNode>> getAllNodes() async => _nodes.values.toList();
+
+  @override
+  Future<int> deleteNodesSeenBefore(DateTime cutoff) async {
+    final before = _nodes.length;
+    _nodes.removeWhere((_, n) => n.lastSeen.isBefore(cutoff));
+    return before - _nodes.length;
+  }
+
+  @override
+  Future<void> close() async {
+    _messages.clear();
+    _nodes.clear();
+  }
+}

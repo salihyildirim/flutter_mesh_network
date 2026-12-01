@@ -1,57 +1,88 @@
+import 'package:flutter/foundation.dart';
+
 import 'models/enums.dart';
 
 /// Configuration for a [MeshNetwork] instance.
 ///
 /// All values have sensible defaults for search-and-rescue scenarios.
-/// Override individual fields via [copyWith] to tune for your use case.
+/// Override individual fields via the constructor or [copyWith].
 ///
 /// ```dart
 /// final config = MeshConfig(
 ///   serviceName: 'my-app',
-///   maxHops: 5,
-///   strategy: TransportStrategy.maxPerformance,
+///   networkKey: myTeamKey, // 32 random bytes shared by the team
 /// );
 /// ```
+@immutable
 class MeshConfig {
   // ---------------------------------------------------------------------------
   // Identity
   // ---------------------------------------------------------------------------
 
-  /// Bonjour / NSD service name.  Must be ≤ 15 characters,
-  /// lowercase alphanumeric + hyphens only (required by MPC / NSD).
+  /// Bonjour / NSD service name used by the [TransportType.nearby]
+  /// transport. Must be ≤ 15 characters, lowercase alphanumeric + hyphens
+  /// (required by MultipeerConnectivity / Wi-Fi Aware).
   final String serviceName;
 
   // ---------------------------------------------------------------------------
-  // BLE
+  // Transports
   // ---------------------------------------------------------------------------
 
-  /// GATT service UUID used for mesh communication.
+  /// Transports the mesh may use.
+  ///
+  /// Defaults to BLE only: it is the one radio that works between Android
+  /// and iOS. [TransportType.nearby] (Wi-Fi Aware on Android,
+  /// MultipeerConnectivity on iOS) only links devices of the same platform
+  /// and needs extra platform setup — see the README before enabling it.
+  final Set<TransportType> transports;
+
+  /// GATT service UUID used for mesh communication. Only devices using
+  /// the same UUID see each other.
   final String bleServiceUuid;
 
-  /// GATT characteristic UUID for writing messages (client → server).
+  /// GATT characteristic UUID that peers write mesh frames to.
   final String bleTxCharUuid;
 
-  /// GATT characteristic UUID for receiving messages (server → client).
-  final String bleRxCharUuid;
-
-  /// Duration of a single BLE scan pass.
+  /// Duration of a single duty-cycled BLE scan window.
   final Duration bleScanDuration;
 
-  /// Interval between consecutive BLE scan passes.
+  /// Interval between consecutive BLE scan windows.
   final Duration bleRescanInterval;
 
   // ---------------------------------------------------------------------------
-  // Wi-Fi Direct
+  // Security
   // ---------------------------------------------------------------------------
 
-  /// TCP port for Wi-Fi Direct socket server.
-  final int wifiDirectPort;
+  /// Optional 32-byte network key.
+  ///
+  /// When set, every message is sealed with AES-256-GCM before it leaves
+  /// the device: outsiders can neither read the traffic (names, positions,
+  /// payloads) nor inject or alter messages. Devices with a different key
+  /// — or none — are ignored, and they cannot read this network. The key
+  /// also derives the network tag and peer tokens in advertisements, so
+  /// other networks are not even written to.
+  ///
+  /// Without a key, traffic is plain JSON that any nearby BLE device can
+  /// read and forge. A key of any other length throws when the network is
+  /// created.
+  final List<int>? networkKey;
+
+  /// How far apart two devices' clocks may be.
+  ///
+  /// A message created more than [maxTtl] + [maxClockSkew] ago — or more
+  /// than [maxClockSkew] in the future — by the receiver's clock is
+  /// rejected, which bounds how long a captured frame can be replayed.
+  /// Devices whose clocks differ by more than this cannot exchange
+  /// messages; one hour tolerates hand-set clocks after a disaster.
+  final Duration maxClockSkew;
 
   // ---------------------------------------------------------------------------
   // Mesh routing
   // ---------------------------------------------------------------------------
 
-  /// Maximum number of hops a message can traverse.
+  /// Maximum number of hops this node relays a message over. A message that
+  /// already travelled further is still delivered to its recipient, just
+  /// not relayed again.
   final int maxHops;
 
   /// Time-to-live for regular messages.
@@ -60,8 +91,12 @@ class MeshConfig {
   /// Time-to-live for SOS messages (typically longer).
   final Duration sosTtl;
 
-  /// How often the local node broadcasts its position.
-  final Duration locationBroadcastInterval;
+  /// Time-to-live for commands ([MeshNetwork.sendCommand]).
+  final Duration commandTtl;
+
+  /// Upper bound for a message payload in UTF-8 bytes. Larger outgoing
+  /// payloads throw [ArgumentError]; larger incoming ones are dropped.
+  final int maxPayloadBytes;
 
   /// Initial transport strategy.
   final TransportStrategy strategy;
@@ -69,6 +104,15 @@ class MeshConfig {
   // ---------------------------------------------------------------------------
   // Storage
   // ---------------------------------------------------------------------------
+
+  /// Whether messages and known nodes are kept in a local SQLite database
+  /// (history via [MeshNetwork.getMessages], nodes across restarts,
+  /// duplicate detection and store-and-forward across restarts).
+  ///
+  /// Turn off when the app keeps its own records or must not leave
+  /// plaintext copies of names, positions and payloads on disk; everything
+  /// then lives in memory only.
+  final bool persistData;
 
   /// SQLite database file name.
   final String databaseName;
@@ -80,63 +124,81 @@ class MeshConfig {
   // Logging
   // ---------------------------------------------------------------------------
 
-  /// When `true`, the library prints structured logs via `dart:developer`.
+  /// When `true`, the library logs through `dart:developer` (and native
+  /// logcat / os_log). Logs carry types, sizes and error classes — never
+  /// message payloads, names, ids or positions.
   final bool enableLogging;
 
   const MeshConfig({
     this.serviceName = 'mesh-net',
+    this.transports = const {TransportType.ble},
     this.bleServiceUuid = '6e400001-b5a3-f393-e0a9-e50e24dcca9e',
     this.bleTxCharUuid = '6e400002-b5a3-f393-e0a9-e50e24dcca9e',
-    this.bleRxCharUuid = '6e400003-b5a3-f393-e0a9-e50e24dcca9e',
     this.bleScanDuration = const Duration(seconds: 10),
     this.bleRescanInterval = const Duration(seconds: 30),
-    this.wifiDirectPort = 8765,
+    this.networkKey,
+    this.maxClockSkew = const Duration(hours: 1),
     this.maxHops = 10,
     this.messageTtl = const Duration(hours: 6),
     this.sosTtl = const Duration(hours: 24),
-    this.locationBroadcastInterval = const Duration(seconds: 30),
+    this.commandTtl = const Duration(minutes: 10),
+    this.maxPayloadBytes = 16 * 1024,
     this.strategy = TransportStrategy.balanced,
+    this.persistData = true,
     this.databaseName = 'mesh_network.db',
     this.staleNodeThreshold = const Duration(days: 7),
-    this.enableLogging = true,
+    this.enableLogging = kDebugMode,
   })  : assert(serviceName.length <= 15,
             'serviceName must be ≤ 15 characters (required by MPC / NSD)'),
-        assert(maxHops > 0, 'maxHops must be greater than 0'),
-        assert(wifiDirectPort >= 1 && wifiDirectPort <= 65535,
-            'wifiDirectPort must be in the range 1–65535');
+        assert(maxHops > 0 && maxHops <= 32, 'maxHops must be within 1–32'),
+        assert(maxPayloadBytes > 0 && maxPayloadBytes <= 48 * 1024,
+            'maxPayloadBytes must be within 1 B – 48 KiB');
+
+  /// The longest time-to-live any message may carry; incoming messages
+  /// asking for more are clamped.
+  Duration get maxTtl => sosTtl > messageTtl ? sosTtl : messageTtl;
+
+  /// How long a message id is remembered and a stored message kept: the
+  /// longest a frame could be accepted after it was created.
+  Duration get maxAge => maxTtl + maxClockSkew;
 
   /// Returns a copy of this configuration with the given fields replaced.
   MeshConfig copyWith({
     String? serviceName,
+    Set<TransportType>? transports,
     String? bleServiceUuid,
     String? bleTxCharUuid,
-    String? bleRxCharUuid,
     Duration? bleScanDuration,
     Duration? bleRescanInterval,
-    int? wifiDirectPort,
+    List<int>? networkKey,
+    Duration? maxClockSkew,
     int? maxHops,
     Duration? messageTtl,
     Duration? sosTtl,
-    Duration? locationBroadcastInterval,
+    Duration? commandTtl,
+    int? maxPayloadBytes,
     TransportStrategy? strategy,
+    bool? persistData,
     String? databaseName,
     Duration? staleNodeThreshold,
     bool? enableLogging,
   }) {
     return MeshConfig(
       serviceName: serviceName ?? this.serviceName,
+      transports: transports ?? this.transports,
       bleServiceUuid: bleServiceUuid ?? this.bleServiceUuid,
       bleTxCharUuid: bleTxCharUuid ?? this.bleTxCharUuid,
-      bleRxCharUuid: bleRxCharUuid ?? this.bleRxCharUuid,
       bleScanDuration: bleScanDuration ?? this.bleScanDuration,
       bleRescanInterval: bleRescanInterval ?? this.bleRescanInterval,
-      wifiDirectPort: wifiDirectPort ?? this.wifiDirectPort,
+      networkKey: networkKey ?? this.networkKey,
+      maxClockSkew: maxClockSkew ?? this.maxClockSkew,
       maxHops: maxHops ?? this.maxHops,
       messageTtl: messageTtl ?? this.messageTtl,
       sosTtl: sosTtl ?? this.sosTtl,
-      locationBroadcastInterval:
-          locationBroadcastInterval ?? this.locationBroadcastInterval,
+      commandTtl: commandTtl ?? this.commandTtl,
+      maxPayloadBytes: maxPayloadBytes ?? this.maxPayloadBytes,
       strategy: strategy ?? this.strategy,
+      persistData: persistData ?? this.persistData,
       databaseName: databaseName ?? this.databaseName,
       staleNodeThreshold: staleNodeThreshold ?? this.staleNodeThreshold,
       enableLogging: enableLogging ?? this.enableLogging,

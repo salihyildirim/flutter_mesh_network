@@ -11,13 +11,14 @@ enum MessageType {
   /// Emergency distress signal — highest priority, longest TTL.
   sos,
 
-  /// Cancellation of a previous SOS.
+  /// Cancellation of a previous SOS (see [MeshNetwork.cancelSos]).
   sosCancel,
 
   /// Periodic heartbeat with position data.
   beacon,
 
-  /// System command (e.g. strategy change, shutdown).
+  /// Application-defined coordination command (see
+  /// [MeshNetwork.sendCommand]).
   command,
 }
 
@@ -41,31 +42,44 @@ enum MessagePriority {
 
 /// Available transport layers for mesh communication.
 enum TransportType {
-  /// Bluetooth Low Energy (~100–200 m, very low power).
+  /// Bluetooth Low Energy: works between Android and iOS. Range is tens of
+  /// metres in the open and a few metres through concrete.
   ble,
 
-  /// Wi-Fi Direct (~200 m, high bandwidth).
-  wifiDirect,
-
-  /// Wi-Fi Aware on Android / MultipeerConnectivity on iOS
-  /// (~200–300 m, low power discovery).
+  /// Wi-Fi Aware on Android / MultipeerConnectivity on iOS. Longer range
+  /// and higher bandwidth, but only between devices of the same platform.
   nearby,
 }
 
-/// Strategy that governs which transports are active and how
-/// aggressively the mesh scans for peers.
+/// Strategy that governs which of the configured transports carry a
+/// message and how often undelivered messages are retried.
 enum TransportStrategy {
-  /// Battery saver — BLE only.
+  /// Battery saver: BLE only, slow retries.
   lowPower,
 
-  /// Default — BLE discovery + Wi-Fi Direct for data.
+  /// Default: BLE, plus nearby for location traffic when enabled.
   balanced,
 
-  /// All transports active, faster scan intervals.
+  /// Every configured transport, faster retries.
   maxPerformance,
 
-  /// All transports, aggressive scanning, no power limits.
+  /// Every configured transport, fastest retries, no power limits.
   emergency,
+}
+
+/// State of the device's Bluetooth radio (see `MeshNetwork.radioState`).
+enum RadioState {
+  /// Bluetooth is on.
+  on,
+
+  /// Bluetooth is off (or switching).
+  off,
+
+  /// The app may not use Bluetooth (permission denied in Settings).
+  unauthorized,
+
+  /// The device has no usable Bluetooth stack.
+  unavailable,
 }
 
 /// Role of a node in the mesh network.

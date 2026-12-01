@@ -2,39 +2,34 @@ import Foundation
 import MultipeerConnectivity
 import Flutter
 
-/// MultipeerConnectivity handler — the iOS equivalent of Android's Wi-Fi Aware / Nearby.
+/// MultipeerConnectivity: the iOS counterpart of Android's Wi-Fi Aware
+/// (opt-in `TransportType.nearby`; links iOS devices only).
 ///
-/// Uses MCSession, MCNearbyServiceAdvertiser, and MCNearbyServiceBrowser to form
-/// an encrypted peer-to-peer mesh over Wi-Fi and Bluetooth simultaneously.
+/// Messages are opaque strings (base64 frames) produced and checked in
+/// Dart. Bonjour discovery info carries only the user id — names and
+/// positions travel inside (sealable) messages, never in clear-text
+/// discovery records. All state is touched on the main queue.
 final class MeshConnectivityHandler: NSObject {
 
-    // MARK: - Constants
-
     private static let peerPrefix = "MSH_"
-    private static let defaultServiceType = "mesh-net" // max 15 chars, lowercase + hyphens
+    private static let defaultServiceType = "mesh-net"
 
-    // MARK: - Properties
-
-    private var peerID: MCPeerID!
-    private var session: MCSession!
+    private var peerID: MCPeerID?
+    private var peerUserId = ""
+    private var session: MCSession?
     private var advertiser: MCNearbyServiceAdvertiser?
     private var browser: MCNearbyServiceBrowser?
     private weak var methodChannel: FlutterMethodChannel?
 
-    private var isPublishing = false
-    private var isSubscribing = false
+    private var serviceType = defaultServiceType
+    private var userId = ""
 
-    private var userId: String = ""
-    private var userName: String = ""
-    private var latitude: Double?
-    private var longitude: Double?
-
-    /// Maps MCPeerID.displayName -> userId
+    /// MCPeerID.displayName -> user id
     private var peerUserIds: [String: String] = [:]
-    /// Maps userId -> MCPeerID (for targeted sends)
+    /// user id -> MCPeerID
     private var connectedPeers: [String: MCPeerID] = [:]
 
-    // MARK: - Channel Setup
+    var logging = false
 
     func setMethodChannel(_ channel: FlutterMethodChannel) {
         methodChannel = channel
@@ -42,182 +37,129 @@ final class MeshConnectivityHandler: NSObject {
 
     // MARK: - Public API
 
-    func isAvailable() -> Bool {
-        // MultipeerConnectivity is always available on iOS 7+
-        return true
-    }
+    func isAvailable() -> Bool { true }
 
-    func startPublishing(
-        serviceName: String,
-        userId: String,
-        userName: String,
-        latitude: Double?,
-        longitude: Double?
-    ) -> Bool {
-        guard !isPublishing else { return true }
-
+    func startPublishing(serviceName: String, userId: String) -> Bool {
+        if advertiser != nil { return true }
         self.userId = userId
-        self.userName = userName
-        self.latitude = latitude
-        self.longitude = longitude
-
-        peerID = MCPeerID(displayName: "\(Self.peerPrefix)\(userName)")
-
-        session = MCSession(
-            peer: peerID,
-            securityIdentity: nil,
-            encryptionPreference: .required
+        serviceType = Self.validServiceType(serviceName)
+        let session = ensureSession()
+        guard let peer = peerID else { return false }
+        let advertiser = MCNearbyServiceAdvertiser(
+            peer: peer,
+            discoveryInfo: ["userId": String(userId.prefix(200))],
+            serviceType: serviceType
         )
-        session.delegate = self
-
-        advertiser = MCNearbyServiceAdvertiser(
-            peer: peerID,
-            discoveryInfo: buildDiscoveryInfo(),
-            serviceType: Self.defaultServiceType
-        )
-        advertiser?.delegate = self
-        advertiser?.startAdvertisingPeer()
-
-        isPublishing = true
-        NSLog("[MeshNet] MPC: Advertising started as %@%@", Self.peerPrefix, userName)
+        advertiser.delegate = self
+        advertiser.startAdvertisingPeer()
+        self.advertiser = advertiser
+        _ = session
+        log("Advertising started")
         return true
     }
 
     func startSubscribing(serviceName: String) -> Bool {
-        guard !isSubscribing else { return true }
-
-        if session == nil {
-            peerID = peerID ?? MCPeerID(displayName: "\(Self.peerPrefix)Unknown")
-            session = MCSession(
-                peer: peerID,
-                securityIdentity: nil,
-                encryptionPreference: .required
-            )
-            session.delegate = self
-        }
-
-        browser = MCNearbyServiceBrowser(
-            peer: peerID,
-            serviceType: Self.defaultServiceType
-        )
-        browser?.delegate = self
-        browser?.startBrowsingForPeers()
-
-        isSubscribing = true
-        NSLog("[MeshNet] MPC: Browsing started")
+        if browser != nil { return true }
+        serviceType = Self.validServiceType(serviceName)
+        _ = ensureSession()
+        guard let peer = peerID else { return false }
+        let browser = MCNearbyServiceBrowser(peer: peer, serviceType: serviceType)
+        browser.delegate = self
+        browser.startBrowsingForPeers()
+        self.browser = browser
+        log("Browsing started")
         return true
     }
 
     func sendMessage(peerId: String, data: String) -> Bool {
-        guard let targetPeer = connectedPeers[peerId],
-              session.connectedPeers.contains(targetPeer) else {
-            NSLog("[MeshNet] MPC: Peer not connected: %@", peerId)
-            return false
-        }
-
-        guard let payload = data.data(using: .utf8) else { return false }
-
+        guard let session = session,
+              let target = connectedPeers[peerId],
+              session.connectedPeers.contains(target),
+              let payload = data.data(using: .utf8) else { return false }
         do {
-            try session.send(payload, toPeers: [targetPeer], with: .reliable)
-            NSLog("[MeshNet] MPC: Message sent to %@", peerId)
+            try session.send(payload, toPeers: [target], with: .reliable)
             return true
         } catch {
-            NSLog("[MeshNet] MPC: Send failed: %@", error.localizedDescription)
+            log("Send failed: \(error.localizedDescription)")
             return false
         }
     }
 
     func broadcastMessage(data: String) -> Int {
-        guard !session.connectedPeers.isEmpty,
+        guard let session = session, !session.connectedPeers.isEmpty,
               let payload = data.data(using: .utf8) else { return 0 }
-
         do {
             try session.send(payload, toPeers: session.connectedPeers, with: .reliable)
-            let count = session.connectedPeers.count
-            NSLog("[MeshNet] MPC: Broadcast to %d peers", count)
-            return count
+            return session.connectedPeers.count
         } catch {
-            NSLog("[MeshNet] MPC: Broadcast failed: %@", error.localizedDescription)
+            log("Broadcast failed: \(error.localizedDescription)")
             return 0
         }
-    }
-
-    func updateLocation(latitude: Double, longitude: Double) {
-        self.latitude = latitude
-        self.longitude = longitude
-
-        guard isPublishing else { return }
-
-        // Restart advertiser with updated discovery info
-        advertiser?.stopAdvertisingPeer()
-        advertiser = MCNearbyServiceAdvertiser(
-            peer: peerID,
-            discoveryInfo: buildDiscoveryInfo(),
-            serviceType: Self.defaultServiceType
-        )
-        advertiser?.delegate = self
-        advertiser?.startAdvertisingPeer()
     }
 
     func getPeers() -> [[String: String]] {
         guard let session = session else { return [] }
         return session.connectedPeers.map { peer in
-            let uid = peerUserIds[peer.displayName] ?? peer.displayName
-            let name = peer.displayName
-                .replacingOccurrences(of: Self.peerPrefix, with: "")
-            return ["id": uid, "name": name]
+            ["id": peerUserIds[peer.displayName] ?? peer.displayName]
         }
     }
-
-    func measureDistance(peerId: String) -> Int? {
-        // MultipeerConnectivity does not expose distance / RSSI information.
-        return nil
-    }
-
-    // MARK: - Stop
 
     func stopPublish() {
         advertiser?.stopAdvertisingPeer()
         advertiser = nil
-        isPublishing = false
-        NSLog("[MeshNet] MPC: Advertising stopped")
     }
 
     func stopSubscribe() {
         browser?.stopBrowsingForPeers()
         browser = nil
-        isSubscribing = false
-        NSLog("[MeshNet] MPC: Browsing stopped")
     }
 
     func stop() {
         stopPublish()
         stopSubscribe()
         session?.disconnect()
+        session = nil
+        // peerID is kept: recreating it on every start makes peers see a new
+        // device each time and triggers reconnect churn.
         connectedPeers.removeAll()
         peerUserIds.removeAll()
     }
 
     // MARK: - Helpers
 
-    private func buildDiscoveryInfo() -> [String: String] {
-        var info: [String: String] = [
-            "userId": userId,
-            "userName": userName
-        ]
-        if let lat = latitude {
-            info["lat"] = String(format: "%.6f", lat)
+    private func ensureSession() -> MCSession {
+        if let session = session { return session }
+        // MCPeerID rejects display names over 63 UTF-8 bytes (it throws an
+        // Objective-C exception that would crash the app): keep it short.
+        let shortId = String(decoding: userId.utf8.prefix(40), as: UTF8.self)
+        let peer: MCPeerID
+        if let existing = peerID, peerUserId == userId {
+            peer = existing
+        } else {
+            peer = MCPeerID(displayName: Self.peerPrefix + shortId)
+            peerUserId = userId
         }
-        if let lng = longitude {
-            info["lng"] = String(format: "%.6f", lng)
-        }
-        return info
+        let session = MCSession(peer: peer, securityIdentity: nil, encryptionPreference: .required)
+        session.delegate = self
+        peerID = peer
+        self.session = session
+        return session
     }
 
-    private func invokeFlutter(_ method: String, arguments: Any? = nil) {
-        DispatchQueue.main.async { [weak self] in
-            self?.methodChannel?.invokeMethod(method, arguments: arguments)
-        }
+    /// Bonjour service types are 1–15 lowercase letters, digits or hyphens.
+    private static func validServiceType(_ name: String) -> String {
+        let allowed = CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyz0123456789-")
+        let ok = !name.isEmpty && name.count <= 15 &&
+            name.unicodeScalars.allSatisfy { allowed.contains($0) }
+        return ok ? name : defaultServiceType
+    }
+
+    private func invokeFlutter(_ method: String, arguments: Any?) {
+        methodChannel?.invokeMethod(method, arguments: arguments)
+    }
+
+    private func log(_ message: String) {
+        if logging { NSLog("[MeshNet] MPC: %@", message) }
     }
 }
 
@@ -231,21 +173,20 @@ extension MeshConnectivityHandler: MCNearbyServiceAdvertiserDelegate {
         withContext context: Data?,
         invitationHandler: @escaping (Bool, MCSession?) -> Void
     ) {
-        let name = peerID.displayName
-        if name.hasPrefix(Self.peerPrefix) {
-            NSLog("[MeshNet] MPC: Auto-accepting invitation from %@", name)
+        DispatchQueue.main.async { [weak self] in
+            guard let self = self, let session = self.session,
+                  peerID.displayName.hasPrefix(Self.peerPrefix) else {
+                invitationHandler(false, nil)
+                return
+            }
             invitationHandler(true, session)
-        } else {
-            NSLog("[MeshNet] MPC: Rejecting non-mesh peer: %@", name)
-            invitationHandler(false, nil)
         }
     }
 
-    func advertiser(
-        _ advertiser: MCNearbyServiceAdvertiser,
-        didNotStartAdvertisingPeer error: Error
-    ) {
-        NSLog("[MeshNet] MPC: Advertising failed: %@", error.localizedDescription)
+    func advertiser(_ advertiser: MCNearbyServiceAdvertiser, didNotStartAdvertisingPeer error: Error) {
+        DispatchQueue.main.async { [weak self] in
+            self?.log("Advertising failed: \(error.localizedDescription)")
+        }
     }
 }
 
@@ -259,55 +200,36 @@ extension MeshConnectivityHandler: MCNearbyServiceBrowserDelegate {
         withDiscoveryInfo info: [String: String]?
     ) {
         let displayName = peerID.displayName
-        guard displayName.hasPrefix(Self.peerPrefix) else { return }
-
-        NSLog("[MeshNet] MPC: Found peer: %@", displayName)
-
         let peerUserId = info?["userId"] ?? displayName
-        let peerUserName = info?["userName"]
-            ?? displayName.replacingOccurrences(of: Self.peerPrefix, with: "")
-
-        peerUserIds[displayName] = peerUserId
-        connectedPeers[peerUserId] = peerID
-
-        browser.invitePeer(peerID, to: session, withContext: nil, timeout: 10)
-
-        var nodeData: [String: Any] = [
-            "id": peerUserId,
-            "name": peerUserName,
-            "role": 0,
-            "status": 0,
-            "connectionType": 2, // wifiAware equivalent
-            "lastSeen": ISO8601DateFormatter().string(from: Date())
-        ]
-        if let latStr = info?["lat"], let lat = Double(latStr) {
-            nodeData["latitude"] = lat
+        DispatchQueue.main.async { [weak self] in
+            guard let self = self, let session = self.session,
+                  displayName.hasPrefix(Self.peerPrefix), !peerUserId.isEmpty else { return }
+            self.peerUserIds[displayName] = peerUserId
+            self.connectedPeers[peerUserId] = peerID
+            // Both sides browse and advertise; if both invited, sessions would
+            // flap. The peer with the smaller name invites.
+            if (self.peerID?.displayName ?? "") < displayName {
+                browser.invitePeer(peerID, to: session, withContext: nil, timeout: 10)
+            }
+            self.invokeFlutter("onPeerDiscovered", arguments: ["id": peerUserId])
         }
-        if let lngStr = info?["lng"], let lng = Double(lngStr) {
-            nodeData["longitude"] = lng
-        }
-
-        invokeFlutter("onPeerDiscovered", arguments: nodeData)
     }
 
-    func browser(
-        _ browser: MCNearbyServiceBrowser,
-        lostPeer peerID: MCPeerID
-    ) {
+    func browser(_ browser: MCNearbyServiceBrowser, lostPeer peerID: MCPeerID) {
         let displayName = peerID.displayName
-        NSLog("[MeshNet] MPC: Lost peer: %@", displayName)
-
-        if let uid = peerUserIds[displayName] {
-            connectedPeers.removeValue(forKey: uid)
+        DispatchQueue.main.async { [weak self] in
+            guard let self = self else { return }
+            if let uid = self.peerUserIds[displayName] {
+                self.connectedPeers.removeValue(forKey: uid)
+            }
+            self.peerUserIds.removeValue(forKey: displayName)
         }
-        peerUserIds.removeValue(forKey: displayName)
     }
 
-    func browser(
-        _ browser: MCNearbyServiceBrowser,
-        didNotStartBrowsingForPeers error: Error
-    ) {
-        NSLog("[MeshNet] MPC: Browsing failed: %@", error.localizedDescription)
+    func browser(_ browser: MCNearbyServiceBrowser, didNotStartBrowsingForPeers error: Error) {
+        DispatchQueue.main.async { [weak self] in
+            self?.log("Browsing failed: \(error.localizedDescription)")
+        }
     }
 }
 
@@ -315,38 +237,24 @@ extension MeshConnectivityHandler: MCNearbyServiceBrowserDelegate {
 
 extension MeshConnectivityHandler: MCSessionDelegate {
 
-    func session(
-        _ session: MCSession,
-        peer peerID: MCPeerID,
-        didChange state: MCSessionState
-    ) {
-        let name = peerID.displayName
-        switch state {
-        case .connected:
-            NSLog("[MeshNet] MPC: Connected to %@", name)
-        case .connecting:
-            NSLog("[MeshNet] MPC: Connecting to %@", name)
-        case .notConnected:
-            NSLog("[MeshNet] MPC: Disconnected from %@", name)
-            if let uid = peerUserIds[name] {
-                connectedPeers.removeValue(forKey: uid)
-            }
-        @unknown default:
-            break
+    func session(_ session: MCSession, peer peerID: MCPeerID, didChange state: MCSessionState) {
+        guard state == .notConnected else { return }
+        let displayName = peerID.displayName
+        DispatchQueue.main.async { [weak self] in
+            guard let self = self, let uid = self.peerUserIds[displayName] else { return }
+            self.connectedPeers.removeValue(forKey: uid)
         }
     }
 
-    func session(
-        _ session: MCSession,
-        didReceive data: Data,
-        fromPeer peerID: MCPeerID
-    ) {
-        guard let message = String(data: data, encoding: .utf8) else { return }
-        NSLog("[MeshNet] MPC: Message from %@: %@...", peerID.displayName, String(message.prefix(50)))
-        invokeFlutter("onMessageReceived", arguments: message)
+    func session(_ session: MCSession, didReceive data: Data, fromPeer peerID: MCPeerID) {
+        // Frames are base64 text; anything larger than a frame can be is junk.
+        guard data.count <= 96 * 1024, let message = String(data: data, encoding: .utf8) else {
+            return
+        }
+        DispatchQueue.main.async { [weak self] in
+            self?.invokeFlutter("onMessageReceived", arguments: message)
+        }
     }
-
-    // Required stubs — not used for mesh messaging.
 
     func session(
         _ session: MCSession,

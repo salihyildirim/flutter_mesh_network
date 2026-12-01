@@ -1,3 +1,11 @@
-<manifest xmlns:android="http://schemas.android.com/apk/res/android"
-  package="com.fluttermeshnetwork.flutter_mesh_network">
+﻿<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- Advertising this node (BLE peripheral) and writing to peers. Scan,
+         legacy Bluetooth and location permissions are declared by
+         flutter_blue_plus; see the README for the runtime requests. -->
+    <uses-permission android:name="android.permission.BLUETOOTH_ADVERTISE" />
+    <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
+    <!-- Keeps the CPU awake for a few seconds after a frame arrives with the
+         screen off, so it is decoded and relayed before the device suspends. -->
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <uses-feature android:name="android.hardware.bluetooth_le" android:required="false" />
 </manifest>

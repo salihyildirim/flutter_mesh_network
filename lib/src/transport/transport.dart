@@ -1,13 +1,36 @@
 import '../models/enums.dart';
 import '../models/mesh_message.dart';
-import '../models/mesh_node.dart';
 
-/// Contract that every transport layer must implement.
+/// A peer in direct radio range, as one transport saw it.
 ///
-/// The mesh router is transport-agnostic: it calls [send] and
-/// [broadcast], and listens to [messages] and [nodes].
-/// Each concrete implementation handles the underlying protocol
-/// (BLE, Wi-Fi Direct, Wi-Fi Aware / MPC).
+/// BLE knows a peer only by its advertised [token] (see `PeerTokens`); the
+/// router learns which user owns a token from the messages that user
+/// relays. Transports that exchange identities during discovery report
+/// [userId] directly.
+class PeerSighting {
+  const PeerSighting({
+    required this.transport,
+    this.token,
+    this.userId,
+    this.name,
+    this.rssi,
+  });
+
+  final TransportType transport;
+  final String? token;
+  final String? userId;
+  final String? name;
+
+  /// Received signal strength in dBm, when the transport measures it.
+  final int? rssi;
+}
+
+/// Contract that every transport layer implements.
+///
+/// The router is transport-agnostic: it hands messages to [broadcast] and
+/// listens to [messages] and [sightings]. Encoding, framing and sealing are
+/// done with the shared `MeshCodec`, so every transport speaks the same
+/// wire format.
 abstract class MeshTransport {
   /// Which transport layer this implementation represents.
   TransportType get type;
@@ -15,13 +38,17 @@ abstract class MeshTransport {
   /// Whether this transport is currently operational.
   bool get isActive;
 
-  /// Stream of messages received from remote peers.
+  /// Emits [isActive] each time it changes: the radio was turned off, came
+  /// back and was re-established (which can take seconds), or failed.
+  Stream<bool> get activity;
+
+  /// Valid messages received from peers (already decoded and verified).
   Stream<MeshMessage> get messages;
 
-  /// Stream of newly discovered or updated peer nodes.
-  Stream<MeshNode> get nodes;
+  /// Peers in direct range.
+  Stream<PeerSighting> get sightings;
 
-  /// Start the transport layer (advertising, scanning, listening).
+  /// Starts discovery and listening. Returns whether the transport is up.
   Future<bool> start({
     required String userId,
     required String userName,
@@ -29,21 +56,25 @@ abstract class MeshTransport {
     double? longitude,
   });
 
-  /// Send [message] to a specific peer identified by [peerId].
-  /// Returns `true` if delivery was acknowledged.
-  Future<bool> send(MeshMessage message, String peerId);
+  /// Offers [message] to every peer in range except the ones it already
+  /// travelled through and the ones in [delivered] (peer keys this
+  /// transport returned for the same message earlier). Returns the keys of
+  /// the peers that accepted it now. Keys are transport-specific (a BLE
+  /// token or address, a nearby user id) and only meaningful to the same
+  /// transport.
+  Future<Set<String>> broadcast(MeshMessage message, {Set<String> delivered = const {}});
 
-  /// Broadcast [message] to all reachable peers.
-  /// Returns the number of peers the message was dispatched to.
-  Future<int> broadcast(MeshMessage message);
-
-  /// Update the locally advertised position.
+  /// Updates the position some transports advertise during discovery.
   Future<void> updateLocation(double latitude, double longitude);
 
-  /// Tear down the transport layer.
+  /// Signals that undelivered messages are waiting. Transports that
+  /// duty-cycle discovery hunt for peers harder while this holds: a radio
+  /// that sleeps most of each cycle cannot carry a queued SOS.
+  void setUrgentDiscovery(bool urgent);
+
+  /// Stops discovery and closes links; [start] may be called again.
   Future<void> stop();
 
-  /// Release all resources.  Must be called when the transport
-  /// is no longer needed.
+  /// Releases all resources; the instance cannot be reused.
   Future<void> dispose();
 }

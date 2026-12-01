@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:flutter/services.dart';
 
@@ -6,33 +7,49 @@ import '../config.dart';
 import '../logger.dart';
 import '../models/enums.dart';
 import '../models/mesh_message.dart';
-import '../models/mesh_node.dart';
+import '../protocol/codec.dart';
+import '../protocol/frame.dart';
 import 'transport.dart';
 
-/// Nearby transport layer.
+/// Wi-Fi Aware (Android) / MultipeerConnectivity (iOS) transport.
 ///
-/// On **Android** this delegates to Wi-Fi Aware (NAN).
-/// On **iOS** this delegates to MultipeerConnectivity (MPC).
-///
-/// Both are accessed through the same [MethodChannel] so the Dart
-/// code is completely platform-agnostic — the native plugin decides
-/// which API to use.
+/// Only links devices of the same platform; opt in through
+/// [MeshConfig.transports]. Frames travel base64-encoded over the native
+/// string channel, so sealing and validation are the same as on BLE.
 class NearbyTransport implements MeshTransport {
-  NearbyTransport(this._config);
+  NearbyTransport(this._config, this._codec);
 
   static const _channel = MethodChannel('flutter_mesh_network/nearby');
 
   final MeshConfig _config;
+  final MeshCodec _codec;
   final _messages = StreamController<MeshMessage>.broadcast();
-  final _nodes = StreamController<MeshNode>.broadcast();
+  final _sightings = StreamController<PeerSighting>.broadcast();
 
-  bool _available = false;
-  bool _publishing = false;
-  bool _subscribing = false;
+  // [isActive]'s inputs report every change on [activity].
+  bool _publishingNow = false;
+  bool get _publishing => _publishingNow;
+  set _publishing(bool value) {
+    _publishingNow = value;
+    _reportActivity();
+  }
 
-  // ---------------------------------------------------------------------------
-  // MeshTransport
-  // ---------------------------------------------------------------------------
+  bool _subscribingNow = false;
+  bool get _subscribing => _subscribingNow;
+  set _subscribing(bool value) {
+    _subscribingNow = value;
+    _reportActivity();
+  }
+
+  final _activity = StreamController<bool>.broadcast();
+  bool _wasActive = false;
+
+  void _reportActivity() {
+    final now = isActive;
+    if (now == _wasActive || _activity.isClosed) return;
+    _wasActive = now;
+    _activity.add(now);
+  }
 
   @override
   TransportType get type => TransportType.nearby;
@@ -41,29 +58,13 @@ class NearbyTransport implements MeshTransport {
   bool get isActive => _publishing || _subscribing;
 
   @override
+  Stream<bool> get activity => _activity.stream;
+
+  @override
   Stream<MeshMessage> get messages => _messages.stream;
 
   @override
-  Stream<MeshNode> get nodes => _nodes.stream;
-
-  /// Check hardware / OS support before calling [start].
-  Future<bool> checkAvailability() async {
-    try {
-      _available =
-          await _channel.invokeMethod<bool>('isAvailable') ?? false;
-      MeshLogger.nearby(
-          'Nearby ${_available ? "available" : "not available"}');
-      return _available;
-    } on MissingPluginException {
-      MeshLogger.nearby('Nearby native plugin not found');
-      _available = false;
-      return false;
-    } catch (e) {
-      MeshLogger.error('Nearby', 'Availability check failed', e);
-      _available = false;
-      return false;
-    }
-  }
+  Stream<PeerSighting> get sightings => _sightings.stream;
 
   @override
   Future<bool> start({
@@ -72,84 +73,74 @@ class NearbyTransport implements MeshTransport {
     double? latitude,
     double? longitude,
   }) async {
-    if (!await checkAvailability()) return false;
-
-    _channel.setMethodCallHandler(_handleNative);
-
-    final pubResult = await _channel.invokeMethod<bool>('publish', {
-      'serviceName': _config.serviceName,
-      'userId': userId,
-      'userName': userName,
-      'latitude': latitude,
-      'longitude': longitude,
-    });
-    _publishing = pubResult ?? false;
-
-    final subResult = await _channel.invokeMethod<bool>('subscribe', {
-      'serviceName': _config.serviceName,
-    });
-    _subscribing = subResult ?? false;
-
-    MeshLogger.nearby(
-        'Nearby started (pub: $_publishing, sub: $_subscribing)');
-    return _publishing || _subscribing;
-  }
-
-  @override
-  Future<bool> send(MeshMessage message, String peerId) async {
-    if (!isActive) return false;
     try {
-      return await _channel.invokeMethod<bool>('sendMessage', {
-            'peerId': peerId,
-            'data': message.encode(),
+      if (await _channel.invokeMethod<bool>(
+              'isAvailable', {'logging': MeshLogger.enabled}) !=
+          true) {
+        MeshLogger.nearby('Nearby not available');
+        return false;
+      }
+      _channel.setMethodCallHandler(_onNative);
+      // Discovery carries only the user id; names and positions travel
+      // inside (sealable) messages.
+      _publishing = await _channel.invokeMethod<bool>('publish', {
+            'serviceName': _config.serviceName,
+            'userId': userId,
           }) ??
           false;
+      _subscribing = await _channel.invokeMethod<bool>(
+              'subscribe', {'serviceName': _config.serviceName}) ??
+          false;
+    } on MissingPluginException {
+      MeshLogger.nearby('Nearby not available on this platform');
+      return false;
     } catch (e) {
-      MeshLogger.error('Nearby', 'Send failed', e);
+      MeshLogger.error('Nearby', 'Start failed (${e.runtimeType})');
       return false;
     }
+    MeshLogger.nearby('Nearby started (pub: $_publishing, sub: $_subscribing)');
+    return isActive;
   }
 
   @override
-  Future<int> broadcast(MeshMessage message) async {
-    if (!isActive) return 0;
+  Future<Set<String>> broadcast(MeshMessage message, {Set<String> delivered = const {}}) async {
+    if (!isActive) return const {};
     try {
       final peers = await _channel.invokeMethod<List<dynamic>>('getPeers');
-      if (peers == null || peers.isEmpty) return 0;
-
-      var sent = 0;
+      if (peers == null || peers.isEmpty) return const {};
+      final skip = {...message.visitedNodes, ...delivered};
+      final data = base64.encode(_codec.encode(message));
+      final accepted = <String>{};
       for (final peer in peers) {
         if (peer is! Map) continue;
-        final id = peer['id'] as String?;
-        if (id != null && await send(message, id)) sent++;
+        final id = peer['id'];
+        if (id is! String || skip.contains(id)) continue;
+        final ok = await _channel.invokeMethod<bool>(
+            'sendMessage', {'peerId': id, 'data': data});
+        if (ok == true) accepted.add(id);
       }
-      return sent;
+      return accepted;
     } catch (e) {
-      MeshLogger.error('Nearby', 'Broadcast failed', e);
-      return 0;
+      MeshLogger.error('Nearby', 'Broadcast failed (${e.runtimeType})');
+      return const {};
     }
   }
 
   @override
   Future<void> updateLocation(double latitude, double longitude) async {
-    if (!isActive) return;
-    try {
-      await _channel.invokeMethod('updateLocation', {
-        'latitude': latitude,
-        'longitude': longitude,
-      });
-    } catch (e) {
-      MeshLogger.error('Nearby', 'Location update failed', e);
-    }
+    // Positions travel inside (sealable) messages, never in discovery data.
   }
 
-  /// Measure distance to a peer via Wi-Fi RTT (Android only).
-  /// Returns distance in meters, or `null` if unsupported / unavailable.
+  @override
+  void setUrgentDiscovery(bool urgent) {
+    // Wi-Fi Aware / MPC discovery is not duty-cycled by this layer.
+  }
+
+  /// Distance to [peerId] via Wi-Fi RTT (Android only), in metres, or
+  /// `null` when unsupported or unavailable.
   Future<double?> measureDistance(String peerId) async {
     try {
-      final mm = await _channel.invokeMethod<int>('measureDistance', {
-        'peerId': peerId,
-      });
+      final mm = await _channel.invokeMethod<int>('measureDistance', {'peerId': peerId});
       return mm != null && mm > 0 ? mm / 1000.0 : null;
     } catch (_) {
       return null;
@@ -159,52 +150,50 @@ class NearbyTransport implements MeshTransport {
   @override
   Future<void> stop() async {
     try {
-      if (_publishing) await _channel.invokeMethod('stopPublish');
-      if (_subscribing) await _channel.invokeMethod('stopSubscribe');
+      if (_publishing) await _channel.invokeMethod<void>('stopPublish');
+      if (_subscribing) await _channel.invokeMethod<void>('stopSubscribe');
     } catch (_) {}
     _publishing = false;
     _subscribing = false;
-    MeshLogger.nearby('Nearby transport stopped');
+    MeshLogger.nearby('Nearby stopped');
   }
 
   @override
   Future<void> dispose() async {
     await stop();
     _channel.setMethodCallHandler(null);
-    _messages.close();
-    _nodes.close();
+    await _messages.close();
+    await _sightings.close();
+    await _activity.close();
   }
 
-  // ---------------------------------------------------------------------------
-  // Native callbacks
-  // ---------------------------------------------------------------------------
-
-  Future<void> _handleNative(MethodCall call) async {
+  Future<void> _onNative(MethodCall call) async {
+    final args = call.arguments;
     switch (call.method) {
       case 'onPeerDiscovered':
-        if (call.arguments is! Map) return;
-        try {
-          final args = Map<String, dynamic>.from(call.arguments as Map);
-          _nodes.add(MeshNode.fromJson(args));
-        } catch (e) {
-          MeshLogger.error('Nearby', 'Peer parse failed', e);
-        }
-
+        if (args is! Map) return;
+        final id = args['id'], name = args['name'];
+        if (id is! String || id.isEmpty || _sightings.isClosed) return;
+        _sightings.add(PeerSighting(
+          transport: TransportType.nearby,
+          userId: id,
+          name: name is String ? name : null,
+        ));
       case 'onMessageReceived':
-        if (call.arguments is! String) return;
+        if (args is! String || args.length > 4 * Frame.maxBodyLength) return;
         try {
-          _messages.add(MeshMessage.decode(call.arguments as String));
-        } catch (e) {
-          MeshLogger.error('Nearby', 'Message parse failed', e);
+          for (final body in FrameReader().add(base64.decode(args))) {
+            final message = _codec.decode(body);
+            if (message != null && !_messages.isClosed) _messages.add(message);
+          }
+        } on FormatException {
+          MeshLogger.nearby('Rejected a malformed message');
         }
-
       case 'onAvailabilityChanged':
-        _available = call.arguments == true;
-        if (!_available) {
+        if (args != true) {
           _publishing = false;
           _subscribing = false;
         }
-        MeshLogger.nearby('Availability changed: $_available');
     }
   }
 }

@@ -130,8 +130,8 @@ class MeshNode {
       longitude: (json['longitude'] as num?)?.toDouble(),
       batteryLevel: (json['batteryLevel'] as num?)?.toDouble(),
       connectionType: json['connectionType'] != null
-          ? parseEnum(json['connectionType'], TransportType.values,
-              TransportType.ble)
+          ? parseEnum(
+              json['connectionType'], TransportType.values, TransportType.ble)
           : null,
       lastSeen: json['lastSeen'] != null
           ? DateTime.parse(json['lastSeen'] as String)
@@ -155,8 +155,7 @@ class MeshNode {
   // Private
   // ---------------------------------------------------------------------------
 
-  static double _haversine(
-      double lat1, double lng1, double lat2, double lng2) {
+  static double _haversine(double lat1, double lng1, double lat2, double lng2) {
     const r = 6371000.0; // Earth radius in meters
     final dLat = _rad(lat2 - lat1);
     final dLng = _rad(lng2 - lng1);

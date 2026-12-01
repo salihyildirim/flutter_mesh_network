@@ -1,79 +1,45 @@
 import '../models/enums.dart';
 import '../models/mesh_message.dart';
 
-/// Decides which transports to use for a given message based on
-/// message type, priority, battery level, and active strategy.
+/// Decides which of the running transports carry a message, and how often
+/// undelivered messages are retried.
 ///
-/// ```
-/// ┌──────────────────┬─────┬────────┬───────────┐
-/// │ Scenario         │ BLE │ Nearby │ Wi-Fi Dir │
-/// ├──────────────────┼─────┼────────┼───────────┤
-/// │ SOS / Critical   │  ✓  │   ✓    │     ✓     │
-/// │ Beacon / Location│  ✓  │   ✓    │           │
-/// │ Short text       │  ✓  │   ✓    │           │
-/// │ Long text / data │     │        │     ✓     │
-/// │ Battery < 30 %   │  ✓  │   ✓    │           │
-/// │ Battery < 15 %   │  ✓  │        │           │
-/// └──────────────────┴─────┴────────┴───────────┘
-/// ```
+/// | Situation                                   | Transports          |
+/// |---------------------------------------------|---------------------|
+/// | Emergency strategy or critical priority     | every running one   |
+/// | Battery < 15 % or low-power strategy        | BLE only            |
+/// | Otherwise                                   | every running one   |
+///
+/// When BLE is not running the message goes over whatever is: a message
+/// is never left without a road.
 class TransportSelector {
   const TransportSelector();
 
   static const _criticalBattery = 0.15;
-  static const _lowBattery = 0.30;
-  static const _largePayloadThreshold = 500;
 
-  /// Returns the ordered list of transports to use for [message].
+  /// Returns the transports to use for [message], BLE first.
   List<TransportType> select({
     required MeshMessage message,
     required TransportStrategy strategy,
     required double? batteryLevel,
-    required bool bleAvailable,
-    required bool wifiDirectAvailable,
-    required bool nearbyAvailable,
+    required Set<TransportType> running,
   }) {
-    if (strategy == TransportStrategy.emergency) {
-      return _all(bleAvailable, wifiDirectAvailable, nearbyAvailable);
+    final all = [
+      for (final t in TransportType.values)
+        if (running.contains(t)) t,
+    ];
+    final urgent = strategy == TransportStrategy.emergency ||
+        message.priority == MessagePriority.critical;
+    final saving = strategy == TransportStrategy.lowPower ||
+        (batteryLevel != null && batteryLevel < _criticalBattery);
+    if (!urgent && saving && running.contains(TransportType.ble)) {
+      return const [TransportType.ble];
     }
-
-    if (batteryLevel != null && batteryLevel < _criticalBattery) {
-      if (message.priority == MessagePriority.critical) {
-        return _all(bleAvailable, wifiDirectAvailable, nearbyAvailable);
-      }
-      return bleAvailable ? [TransportType.ble] : const [];
-    }
-
-    if (strategy == TransportStrategy.lowPower) {
-      return bleAvailable ? [TransportType.ble] : const [];
-    }
-
-    if (batteryLevel != null && batteryLevel < _lowBattery) {
-      return [
-        if (bleAvailable) TransportType.ble,
-        if (nearbyAvailable) TransportType.nearby,
-      ];
-    }
-
-    return switch (message.type) {
-      MessageType.sos || MessageType.sosCancel || MessageType.command =>
-        _all(bleAvailable, wifiDirectAvailable, nearbyAvailable),
-      MessageType.beacon || MessageType.location => [
-          if (nearbyAvailable) TransportType.nearby,
-          if (bleAvailable) TransportType.ble,
-        ],
-      MessageType.text => message.payload.length > _largePayloadThreshold
-          ? _highBandwidth(bleAvailable, wifiDirectAvailable, nearbyAvailable)
-          : [
-              if (bleAvailable) TransportType.ble,
-              if (nearbyAvailable) TransportType.nearby,
-              if (!bleAvailable && !nearbyAvailable && wifiDirectAvailable)
-                TransportType.wifiDirect,
-            ],
-    };
+    return all;
   }
 
-  /// Recommended scan interval for the given strategy and battery.
-  Duration scanInterval(TransportStrategy strategy, double? batteryLevel) {
+  /// How often undelivered messages are retried.
+  Duration retryInterval(TransportStrategy strategy, double? batteryLevel) {
     if (batteryLevel != null && batteryLevel < _criticalBattery) {
       return const Duration(seconds: 120);
     }
@@ -84,16 +50,4 @@ class TransportSelector {
       TransportStrategy.lowPower => const Duration(seconds: 60),
     };
   }
-
-  List<TransportType> _all(bool ble, bool wifi, bool nearby) => [
-        if (ble) TransportType.ble,
-        if (nearby) TransportType.nearby,
-        if (wifi) TransportType.wifiDirect,
-      ];
-
-  List<TransportType> _highBandwidth(bool ble, bool wifi, bool nearby) => [
-        if (wifi) TransportType.wifiDirect,
-        if (nearby) TransportType.nearby,
-        if (ble) TransportType.ble,
-      ];
 }

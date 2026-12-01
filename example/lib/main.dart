@@ -1,10 +1,13 @@
 import 'dart:async';
+import 'dart:math';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_mesh_network/flutter_mesh_network.dart';
 
 void main() => runApp(const ExampleApp());
 
+/// Minimal chat over the mesh. Every phone running this example with the
+/// same demo key joins the same network; nothing else can read it.
 class ExampleApp extends StatefulWidget {
   const ExampleApp({super.key});
 
@@ -13,24 +16,27 @@ class ExampleApp extends StatefulWidget {
 }
 
 class _ExampleAppState extends State<ExampleApp> {
-  final _mesh = MeshNetwork(
-    config: const MeshConfig(serviceName: 'mesh-demo'),
+  // A real app distributes its key out of band (QR code, pre-shared, …).
+  static final _demoKey = List<int>.generate(32, (i) => i * 37 % 256);
+
+  // Stable within this run; a real app stores one id per install.
+  final _userId = 'u${Random.secure().nextInt(1 << 30)}';
+
+  late final _mesh = MeshNetwork(
+    config: MeshConfig(serviceName: 'mesh-demo', networkKey: _demoKey),
   );
 
   final _messages = <MeshMessage>[];
+  final _subs = <StreamSubscription<Object?>>[];
   bool _running = false;
-  StreamSubscription<MeshMessage>? _messageSub;
-  StreamSubscription<MeshNode>? _nodeSub;
 
   @override
   void initState() {
     super.initState();
-    _messageSub = _mesh.onMessage.listen((msg) {
-      setState(() => _messages.insert(0, msg));
-    });
-    _nodeSub = _mesh.onNodeChanged.listen((node) {
-      setState(() {}); // refresh online count in app bar
-    });
+    _subs
+      ..add(_mesh.onMessage.listen((m) => setState(() => _messages.insert(0, m))))
+      ..add(_mesh.onNodeChanged.listen((_) => setState(() {})))
+      ..add(MeshNetwork.bluetoothState.listen((_) => setState(() {})));
   }
 
   Future<void> _toggle() async {
@@ -38,25 +44,31 @@ class _ExampleAppState extends State<ExampleApp> {
       if (_running) {
         await _mesh.stop();
       } else {
-        await _mesh.start(userId: 'demo-user', userName: 'Demo');
+        if (!await MeshNetwork.requestPermissions()) {
+          _snack('Bluetooth permission denied.');
+          return;
+        }
+        await _mesh.start(userId: _userId, userName: 'Demo ${_userId.substring(1, 5)}');
+        if (_mesh.activeTransports.isEmpty) {
+          _snack('Mesh is running but no radio is up: turn Bluetooth on and grant permissions.');
+        }
       }
       setState(() => _running = _mesh.isRunning);
     } catch (e) {
-      _showSnackBar('Mesh ${_running ? 'stop' : 'start'} failed: $e');
+      _snack('Mesh ${_running ? 'stop' : 'start'} failed: $e');
     }
   }
 
   Future<void> _send() async {
-    if (!_running) return;
     try {
-      await _mesh.sendText('Hello from mesh! ${DateTime.now()}');
-      _showSnackBar('Message sent');
+      await _mesh.sendText('Hello from $_userId at ${TimeOfDay.now().format(context)}');
+      _snack('Sent · ${_mesh.neighborCount} in range, ${_mesh.pendingCount} waiting');
     } catch (e) {
-      _showSnackBar('Send failed: $e');
+      _snack('Send failed: $e');
     }
   }
 
-  void _showSnackBar(String text) {
+  void _snack(String text) {
     if (!mounted) return;
     ScaffoldMessenger.of(context)
       ..hideCurrentSnackBar()
@@ -65,8 +77,9 @@ class _ExampleAppState extends State<ExampleApp> {
 
   @override
   void dispose() {
-    _messageSub?.cancel();
-    _nodeSub?.cancel();
+    for (final s in _subs) {
+      s.cancel();
+    }
     _mesh.dispose();
     super.dispose();
   }
@@ -74,44 +87,39 @@ class _ExampleAppState extends State<ExampleApp> {
   @override
   Widget build(BuildContext context) {
     return MaterialApp(
-      home: Scaffold(
-        appBar: AppBar(
-          title: Text(
-            _running
-                ? 'Mesh Online (${_mesh.onlineNodeCount} peers)'
-                : 'Mesh Offline',
-          ),
-          actions: [
-            IconButton(
-              icon: Icon(_running ? Icons.stop : Icons.play_arrow),
-              onPressed: _toggle,
-            ),
-          ],
-        ),
-        body: _messages.isEmpty
-            ? const Center(child: Text('No messages yet'))
-            : ListView.builder(
-                itemCount: _messages.length,
-                itemBuilder: (_, i) {
-                  final msg = _messages[i];
-                  return ListTile(
-                    leading: Icon(
-                      msg.type == MessageType.sos
-                          ? Icons.warning
-                          : Icons.message,
-                      color: msg.type == MessageType.sos
-                          ? Colors.red
-                          : null,
-                    ),
-                    title: Text(msg.payload),
-                    subtitle: Text(
-                        '${msg.senderName} - hop ${msg.hopCount}'),
-                  );
-                },
+      home: Builder(
+        builder: (context) => Scaffold(
+          appBar: AppBar(
+            title: Text(_running
+                ? 'Mesh · ${_mesh.neighborCount} in range · ${_mesh.onlineNodeCount} known'
+                : 'Mesh offline'),
+            actions: [
+              IconButton(
+                icon: Icon(_running ? Icons.stop : Icons.play_arrow),
+                onPressed: _toggle,
               ),
-        floatingActionButton: FloatingActionButton(
-          onPressed: _running ? _send : null,
-          child: const Icon(Icons.send),
+            ],
+          ),
+          body: _messages.isEmpty
+              ? const Center(child: Text('No messages yet'))
+              : ListView.builder(
+                  itemCount: _messages.length,
+                  itemBuilder: (_, i) {
+                    final m = _messages[i];
+                    final mine = m.senderId == _mesh.userId;
+                    return ListTile(
+                      leading: Icon(
+                        m.type == MessageType.sos ? Icons.warning : Icons.message,
+                        color: m.type == MessageType.sos ? Colors.red : null,
+                      ),
+                      title: Text(m.payload),
+                      subtitle: Text('${mine ? 'me' : m.senderName} · ${m.hopCount} hops'),
+                    );
+                  },
+                ),
+          floatingActionButton: _running
+              ? FloatingActionButton(onPressed: _send, child: const Icon(Icons.send))
+              : null,
         ),
       ),
     );
