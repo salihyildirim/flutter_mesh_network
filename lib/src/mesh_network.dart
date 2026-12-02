@@ -74,10 +74,10 @@ class MeshNetwork {
       MeshNetwork._(config, transports, store ?? MemoryMeshStore(),
           PeerTokens(config.networkKey), MeshCodec(config).isSealed, clock: clock);
 
-  MeshNetwork._(this.config, this._transports, this._store, PeerTokens tokens, this.isSealed,
+  MeshNetwork._(this.config, this._transports, this._store, this._tokens, this.isSealed,
       {DateTime Function()? clock})
       : _router = MeshRouter(
-            config: config, transports: _transports, store: _store, tokens: tokens, clock: clock);
+            config: config, transports: _transports, store: _store, tokens: _tokens, clock: clock);
 
   static MeshNetwork? _live;
 
@@ -89,6 +89,7 @@ class MeshNetwork {
 
   final List<MeshTransport> _transports;
   final MeshStore _store;
+  final PeerTokens _tokens;
   final MeshRouter _router;
 
   String? _userId;
@@ -275,10 +276,13 @@ class MeshNetwork {
 
   /// Keeps discovery of this network's peers running without pause, with
   /// an RSSI update per peer about twice a second in [knownNodes]
-  /// (`signalStrength`, `lastSighted`) and [onNodeChanged] — e.g. to guide
-  /// a searcher towards a teammate's phone. Costs battery: call
-  /// [stopPeerTracking] when done.
-  void startPeerTracking() => _ble?.setTracking(true);
+  /// (`signalStrength`, `signalAt`) and [onNodeChanged] — e.g. to guide
+  /// a searcher towards a teammate's phone. Pass that teammate as [nodeId]:
+  /// a phone seen only through its BLE link (a locked iPhone) is then
+  /// measured over that link, the others are left alone. Costs battery:
+  /// call [stopPeerTracking] when done.
+  void startPeerTracking({String? nodeId}) =>
+      _ble?.setTracking(true, token: nodeId == null ? null : _tokens.of(nodeId));
 
   /// Returns to duty-cycled discovery.
   void stopPeerTracking() => _ble?.setTracking(false);

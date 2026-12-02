@@ -18,6 +18,10 @@ import 'support/fake_fbp.dart';
 const _channel = MethodChannel('flutter_mesh_network/ble');
 final _key = List.generate(32, (i) => (i * 7 + 1) % 256);
 final _config = MeshConfig(networkKey: _key);
+
+/// Housekeeping (idle links, link presence, held links, iOS scan renewal)
+/// runs on the rescan tick: 30 s on a phone, every 50 ms here.
+final _fast = MeshConfig(networkKey: _key, bleRescanInterval: const Duration(milliseconds: 50));
 final _service = Guid(_config.bleServiceUuid);
 final _tx = Guid(_config.bleTxCharUuid);
 final _tokens = PeerTokens(_key);
@@ -123,7 +127,7 @@ void main() {
 
   test('iOS: while the app is awake the scan is renewed, so phones in range are seen again',
       () async {
-    await started(apple: true, config: MeshConfig(networkKey: _key, bleRescanInterval: const Duration(milliseconds: 50)));
+    await started(apple: true, config: _fast);
     final starts = fbp.scanStarts.length;
     await Future<void>.delayed(const Duration(milliseconds: 150));
     expect(fbp.scanStarts.length, starts, reason: 'not before a minute has passed');
@@ -144,6 +148,11 @@ void main() {
     final t = await started();
     final seen = <String?>[];
     t.sightings.listen((s) => seen.add(s.token));
+    // Continuous updates (tracking): every advertisement is a result, and
+    // with each one flutter_blue_plus re-emits the scan's whole list.
+    now = now.add(const Duration(seconds: 10)); // past the scan-start spacing
+    t.setTracking(true);
+    await settle();
     final a = phone(), b = phone();
     advertiseAndroid(a, 'a');
     await settle();
@@ -173,33 +182,80 @@ void main() {
     expect(chunks.length, greaterThan(1));
   });
 
-  test('an open link stays a target after the advertisement went stale (a locked iPhone)', () async {
-    final t = await started();
+  test('iOS: a held link keeps a phone a target after its advertisement went stale', () async {
+    final t = await started(apple: true, config: _fast);
     final a = phone();
-    advertiseIphone(a, 'a');
+    advertiseAndroid(a, 'a'); // held at once
     await settle();
-    expect(await t.broadcast(message('1')), {_tokens.of('a')});
-    now = now.add(const Duration(minutes: 5)); // no advertisement since: iOS moved it out of reach
-    expect(await t.broadcast(message('2')), {_tokens.of('a')});
-    expect(a.connects, 1, reason: 'written over the link it already had');
+    await Future<void>.delayed(const Duration(milliseconds: 50));
+    expect(a.connects, 1);
+    now = now.add(const Duration(minutes: 5)); // not reported since (the app was in the background)
+    await Future<void>.delayed(const Duration(milliseconds: 150)); // housekeeping runs
+    expect(await t.broadcast(message('x')), {_tokens.of('a')});
+    expect(a.connects, 1, reason: 'written over the link it holds');
   });
 
-  test('Android: an iPhone linked to us is held, named by its identity and written back to', () async {
+  test('Android: an idle link is closed: it holds one of the phone\'s few connection slots', () async {
+    final t = await started(config: _fast);
+    final a = phone();
+    advertiseAndroid(a, 'a');
+    await settle();
+    await t.broadcast(message('1'));
+    await Future<void>.delayed(const Duration(milliseconds: 150));
+    expect(a.disconnects, 0, reason: 'used just now');
+    now = now.add(const Duration(seconds: 100));
+    await Future<void>.delayed(const Duration(milliseconds: 150));
+    expect(a.disconnects, 1);
+  });
+
+  test('Android: an iPhone linked to us is held once it says who it is, and written back to', () async {
     final t = await started();
     final seen = <String?>[];
     t.sightings.listen((s) => seen.add(s.token));
     final iphone = phone(); // its GATT database is reachable over the link it opened
     await fromNative('onBleConnected', {'deviceId': iphone.id});
     await settle();
-    expect(native.where((c) => c.method == 'holdInbound').map((c) => c.arguments['deviceId']),
-        [iphone.id]);
+    expect(native.where((c) => c.method == 'holdInbound'), isEmpty,
+        reason: 'every LE link of the phone is reported, a smartwatch\'s too');
     await fromNative('onBleData', {'deviceId': iphone.id, 'data': Uint8List.fromList(identityOf('i'))});
     await settle();
+    expect(native.where((c) => c.method == 'holdInbound').map((c) => c.arguments['deviceId']),
+        [iphone.id]);
     expect(seen, contains(_tokens.of('i')), reason: 'a link is radio contact');
 
     expect(await t.broadcast(message('tahliye')), {_tokens.of('i')});
     expect(iphone.writes.first, identityOf('me'));
     expect(iphone.writes.length, greaterThan(1));
+  });
+
+  test('Android: a link that never says who it is (another app\'s accessory) is left alone',
+      () async {
+    final t = await started();
+    final watch = fbp.add(FakeDevice(address())); // no mesh service
+    await fromNative('onBleConnected', {'deviceId': watch.id});
+    await settle();
+    expect(await t.broadcast(message('TAHLİYE', priority: MessagePriority.critical)), isEmpty);
+    expect(watch.connects, 0);
+    expect(native.where((c) => c.method == 'holdInbound'), isEmpty);
+  });
+
+  test('Android: an iPhone holding a link to us counts as present on every tick, until it leaves',
+      () async {
+    final t = await started(config: _fast);
+    final seen = <String?>[];
+    t.sightings.listen((s) => seen.add(s.token));
+    final iphone = phone();
+    await fromNative('onBleConnected', {'deviceId': iphone.id});
+    await fromNative('onBleData', {'deviceId': iphone.id, 'data': Uint8List.fromList(identityOf('i'))});
+    await Future<void>.delayed(const Duration(milliseconds: 200));
+    expect(seen.where((x) => x == _tokens.of('i')).length, greaterThan(1),
+        reason: 'a locked iPhone is seen no other way');
+    await fromNative('onBleDisconnected', {'deviceId': iphone.id});
+    await settle();
+    final at = seen.length;
+    await Future<void>.delayed(const Duration(milliseconds: 200));
+    expect(seen.skip(at), isNot(contains(_tokens.of('i'))));
+    expect(await t.broadcast(message('x')), isEmpty);
   });
 
   test('Android: our own outgoing link, reported by the GATT server too, is not an incoming one',
@@ -407,5 +463,224 @@ void main() {
     await settle();
     expect(seen, isEmpty);
     expect(await t.broadcast(message('x')), isEmpty);
+  });
+
+  /// Lets queued radio jobs (iOS holds) run.
+  Future<void> holdsDone() async {
+    await settle();
+    await Future<void>.delayed(const Duration(milliseconds: 50));
+    await settle();
+  }
+
+  test('iOS: an Android phone found later takes a slot an iPhone held', () async {
+    await started(apple: true);
+    final iphones = [phone(), phone()];
+    for (final (i, p) in iphones.indexed) {
+      advertiseIphone(p, 'i$i');
+    }
+    await holdsDone();
+    expect(iphones.map((p) => p.connects), [1, 1]);
+    final android = phone();
+    advertiseAndroid(android, 'a');
+    await holdsDone();
+    expect(android.connects, 1,
+        reason: 'only a link this iPhone holds lets an Android phone reach it when locked');
+    expect(iphones.where((p) => p.disconnects == 1), hasLength(1));
+  });
+
+  test('iOS: a link opened for a message becomes the held one when a slot frees up', () async {
+    final t = await started(apple: true, config: _fast);
+    final a = phone(), b = phone(), c = phone();
+    for (final (p, u) in [(a, 'a'), (b, 'b'), (c, 'c')]) {
+      advertiseAndroid(p, u); // a and b are held; c is seen last
+      await settle();
+      now = now.add(const Duration(seconds: 1));
+    }
+    await holdsDone();
+    expect([a.connects, b.connects, c.connects], [1, 1, 0]);
+    expect(await t.broadcast(message('x')), hasLength(3)); // opens a link to c
+    fbp.drop(a.id); // a walks away
+    await holdsDone();
+    now = now.add(const Duration(minutes: 2)); // c's link is idle for longer than a message link lives
+    await Future<void>.delayed(const Duration(milliseconds: 150));
+    expect(c.connects, 1, reason: 'the open link was kept, not reopened');
+    expect(c.disconnects, 0, reason: 'held links are not closed for being idle');
+  });
+
+  test('iOS: a phone seen under a new address is not held twice', () async {
+    await started(apple: true);
+    final first = phone();
+    advertiseAndroid(first, 'p');
+    await holdsDone();
+    expect(first.connects, 1);
+    final rotated = phone(); // the same phone after an address rotation
+    advertiseAndroid(rotated, 'p');
+    await holdsDone();
+    expect(rotated.connects, 0);
+  });
+
+  test('iOS: a phone in range that is not held stays a target (a scan reports it once)', () async {
+    final t = await started(apple: true, config: _fast);
+    final peers = [for (var i = 0; i < 3; i++) phone()];
+    void advertiseAll() {
+      for (final (i, p) in peers.indexed) {
+        advertiseAndroid(p, 'p$i');
+      }
+    }
+
+    advertiseAll();
+    await settle();
+    for (var i = 0; i < 6; i++) {
+      now = now.add(const Duration(seconds: 30));
+      await Future<void>.delayed(const Duration(milliseconds: 100)); // housekeeping runs
+      advertiseAll(); // still in range: reported again only by a new scan
+      await settle();
+    }
+    expect(await t.broadcast(message('TAHLİYE', priority: MessagePriority.critical)), hasLength(3),
+        reason: 'two are held; the third must not drop out after two minutes');
+  });
+
+  test('iOS: a scan that failed to start is started again by the housekeeping tick', () async {
+    fbp.scanError = 'Bluetooth is busy';
+    final t = await started(apple: true, config: _fast);
+    expect(t.status.discovering, isFalse);
+    fbp.scanError = null;
+    await Future<void>.delayed(const Duration(milliseconds: 150));
+    expect(t.status.discovering, isTrue);
+  });
+
+  test('Bluetooth off and on: peers that failed meanwhile are tried again at once', () async {
+    final t = await started();
+    final a = phone()..acceptWrites = false;
+    advertiseAndroid(a, 'a');
+    await settle();
+    expect(await t.broadcast(message('1')), isEmpty); // at the edge of range: backed off
+    a.acceptWrites = true;
+    fbp.setAdapter(on: false); // airplane mode
+    await settle();
+    expect(await t.broadcast(message('2')), isEmpty);
+    fbp.setAdapter(on: true);
+    await Future<void>.delayed(const Duration(milliseconds: 1200)); // the stack settles after power-on
+    await settle();
+    expect(await t.broadcast(message('3')), {_tokens.of('a')});
+  });
+
+  test('iOS: no hold is attempted while Bluetooth is off', () async {
+    await started(apple: true, config: _fast);
+    final a = phone();
+    advertiseAndroid(a, 'a');
+    await holdsDone();
+    expect(a.connects, 1);
+    final b = phone();
+    advertiseAndroid(b, 'b');
+    await holdsDone();
+    fbp.setAdapter(on: false);
+    await Future<void>.delayed(const Duration(milliseconds: 150)); // housekeeping runs
+    expect(fbp.log.where((l) => l.startsWith('connect')), hasLength(2),
+        reason: 'every attempt would fail and back the peer off');
+  });
+
+  test('stop() during the identity write leaves no link behind', () async {
+    final t = await started();
+    final a = phone();
+    advertiseAndroid(a, 'a');
+    await settle();
+    a.beforeWrite = () async {
+      a.beforeWrite = null;
+      await t.stop(); // the app stops the mesh while the link is being set up
+    };
+    expect(await t.broadcast(message('x')), isEmpty);
+    await settle();
+    expect(a.disconnects, 1, reason: 'stop() did not know this link yet: nobody else closes it');
+  });
+
+  test('Android tracking: the tracked iPhone holding a link to us is linked back and measured',
+      () async {
+    final t = await started();
+    final tracked = phone()..rssi = -66, other = phone();
+    for (final (p, u) in [(tracked, 'i'), (other, 'j')]) {
+      await fromNative('onBleConnected', {'deviceId': p.id});
+      await fromNative('onBleData', {'deviceId': p.id, 'data': Uint8List.fromList(identityOf(u))});
+    }
+    await settle();
+    final rssi = <int?>[];
+    t.sightings.where((s) => s.token == _tokens.of('i')).listen((s) => rssi.add(s.rssi));
+    t.setTracking(true, token: _tokens.of('i'));
+    await Future<void>.delayed(const Duration(milliseconds: 2300)); // a read per second
+    t.setTracking(false);
+    expect(tracked.connects, 1);
+    expect(rssi, contains(-66));
+    expect(other.connects, 0, reason: 'only the phone being searched for is woken');
+  });
+
+  test('tracking one peer measures only its link', () async {
+    final t = await started();
+    final a = phone(), b = phone();
+    advertiseIphone(a, 'a');
+    advertiseIphone(b, 'b');
+    await settle();
+    expect(await t.broadcast(message('x')), hasLength(2)); // links to both
+    t.setTracking(true, token: _tokens.of('a'));
+    await Future<void>.delayed(const Duration(milliseconds: 1300));
+    t.setTracking(false);
+    expect(a.rssiReads, greaterThan(0));
+    expect(b.rssiReads, 0);
+  });
+
+  test('a round with more targets than links does not evict the targets it has yet to reach',
+      () async {
+    // A clock that moves with every reading: "least recently used" must mean something.
+    final t = BleTransport(_config, MeshCodec(_config), _tokens,
+        clock: () => now = now.add(const Duration(milliseconds: 1)));
+    transports.add(t);
+    await t.start(userId: 'me', userName: 'Me');
+    final peers = [for (var i = 0; i < 6; i++) phone()];
+    for (final (i, p) in peers.indexed) {
+      advertiseAndroid(p, 'p$i');
+    }
+    await settle();
+    expect(await t.broadcast(message('1')), hasLength(6));
+    for (var round = 2; round <= 5; round++) {
+      final before = fbp.log.where((l) => l.startsWith('connect')).length;
+      expect(await t.broadcast(message('$round')), hasLength(6));
+      final connects = fbp.log.where((l) => l.startsWith('connect')).length - before;
+      // Two targets have no link; one more when the round starts with one of them.
+      expect(connects, lessThanOrEqualTo(3), reason: 'not a cascade of reconnects');
+    }
+  });
+
+  test('a sighting dated in the future (the clock was set back) is not a fresh one', () async {
+    final t = await started();
+    final a = phone();
+    advertiseAndroid(a, 'a');
+    await settle();
+    now = now.subtract(const Duration(minutes: 10)); // the clock is corrected
+    expect(await t.broadcast(message('x')), isEmpty,
+        reason: 'otherwise a phone that left stays a target for 12 minutes');
+  });
+
+  test('a peripheral the stack never reports up counts as failed and is retried', () async {
+    BleTransport quick() {
+      final t = BleTransport(_config, MeshCodec(_config), _tokens,
+          clock: () => now, peripheralDeadline: const Duration(milliseconds: 50));
+      transports.add(t);
+      return t;
+    }
+
+    final silent = quick();
+    await silent.start(userId: 'me', userName: 'Me'); // the native start answers, then nothing
+    expect(silent.status.advertiseFailed, isFalse, reason: 'still starting');
+    await Future<void>.delayed(const Duration(milliseconds: 120));
+    expect(silent.status.advertiseFailed, isTrue);
+    expect(silent.peripheralRetryPending, isTrue);
+    await silent.dispose();
+    transports.remove(silent);
+
+    final fine = quick();
+    await fine.start(userId: 'me', userName: 'Me');
+    await fromNative('onPeripheralState', {'advertising': true, 'serving': true});
+    await Future<void>.delayed(const Duration(milliseconds: 120));
+    expect(fine.status.advertiseFailed, isFalse);
+    expect(fine.status.discoverable, isTrue);
   });
 }

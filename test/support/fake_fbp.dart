@@ -29,6 +29,9 @@ class FakeDevice {
   /// The mesh service (UUID, TX characteristic UUID) it publishes; null = none.
   (Guid, Guid)? service;
 
+  /// Runs before a write is answered (e.g. to stop the transport mid-write).
+  Future<void> Function()? beforeWrite;
+
   /// Every chunk written to it, in order.
   final writes = <List<int>>[];
   int connects = 0;
@@ -57,15 +60,42 @@ final class FakeFbp extends FlutterBluePlusPlatform {
   /// The order of radio operations, for checks like "no scan during a connect".
   final log = <String>[];
 
+  /// Advertisements reported in the running scan. As in the native plugins
+  /// (CoreBluetooth without AllowDuplicates, flutter_blue_plus_android's
+  /// duplicate filter), an unchanged advertisement is reported once per
+  /// scan unless the scan asked for continuous updates.
+  final _reported = <String>{};
+  bool _continuous = false;
+
+  bool _adapterOn = true;
+
   void reset() {
     devices.clear();
     scanStarts.clear();
     scanStops = 0;
     scanError = null;
     log.clear();
+    _reported.clear();
+    setAdapter(on: true);
   }
 
   FakeDevice add(FakeDevice d) => devices[d.id] = d;
+
+  /// Bluetooth is switched off or on. While off, scans and connects fail at
+  /// once, as on a phone.
+  void setAdapter({required bool on}) {
+    if (_adapterOn == on) return;
+    _adapterOn = on;
+    // As flutter_blue_plus_darwin does: the new state first, then every
+    // link is reported down.
+    _adapter.add(BmBluetoothAdapterState(adapterState: on ? BmAdapterStateEnum.on : BmAdapterStateEnum.off));
+    if (!on) {
+      scanning = false;
+      for (final id in devices.keys) {
+        drop(id);
+      }
+    }
+  }
 
   /// The device advertises (seen only while a scan runs, as on a phone).
   void advertise(
@@ -76,6 +106,7 @@ final class FakeFbp extends FlutterBluePlusPlatform {
     int? rssi,
   }) {
     if (!scanning) return;
+    if (!_continuous && !_reported.add('$id $services $serviceData $name')) return;
     _scan.add(BmScanResponse(
       advertisements: [
         BmScanAdvertisement(
@@ -112,7 +143,7 @@ final class FakeFbp extends FlutterBluePlusPlatform {
 
   @override
   Future<BmBluetoothAdapterState> getAdapterState(BmBluetoothAdapterStateRequest request) async =>
-      BmBluetoothAdapterState(adapterState: BmAdapterStateEnum.on);
+      BmBluetoothAdapterState(adapterState: _adapterOn ? BmAdapterStateEnum.on : BmAdapterStateEnum.off);
 
   @override
   Stream<BmBluetoothAdapterState> get onAdapterStateChanged => _adapter.stream;
@@ -129,7 +160,10 @@ final class FakeFbp extends FlutterBluePlusPlatform {
   Future<bool> startScan(BmScanSettings settings) async {
     final error = scanError;
     if (error != null) throw Exception(error);
+    if (!_adapterOn) throw Exception('bluetooth must be turned on');
     scanning = true;
+    _reported.clear();
+    _continuous = settings.continuousUpdates;
     scanStarts.add(settings);
     log.add('scan+');
     return true;
@@ -153,6 +187,7 @@ final class FakeFbp extends FlutterBluePlusPlatform {
     final id = request.remoteId.str;
     final d = devices[id];
     log.add('connect $id${scanning ? ' (scanning)' : ''}');
+    if (!_adapterOn) throw Exception('bluetooth must be turned on');
     if (d == null || !d.reachable) {
       scheduleMicrotask(() => drop(id)); // the attempt fails
       return true;
@@ -234,6 +269,7 @@ final class FakeFbp extends FlutterBluePlusPlatform {
   @override
   Future<bool> writeCharacteristic(BmWriteCharacteristicRequest request) async {
     final d = devices[request.remoteId.str];
+    await d?.beforeWrite?.call();
     final ok = d != null && d.acceptWrites;
     if (ok) d.writes.add(List.of(request.value));
     log.add('write ${request.remoteId.str} ${request.value.length}');

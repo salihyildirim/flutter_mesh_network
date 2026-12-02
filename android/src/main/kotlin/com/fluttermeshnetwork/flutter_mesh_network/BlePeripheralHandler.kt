@@ -134,9 +134,12 @@ class BlePeripheralHandler(private val context: Context) {
             return false
         }
         return try {
+            // From Android 8 (our minimum) every device gets an advertiser and a
+            // missing feature arrives as onStartFailure(ERROR_UNSUPPORTED). A
+            // null here means the radio is between states: worth a retry.
             val adv = adapter.bluetoothLeAdvertiser ?: run {
-                log("Advertising not supported")
-                reportState(ERROR_UNSUPPORTED)
+                log("Advertiser not ready")
+                reportState(ERROR_INTERNAL)
                 return false
             }
             advertiser = adv

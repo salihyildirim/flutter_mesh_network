@@ -35,8 +35,10 @@ import 'transport.dart';
 class BleTransport implements MeshTransport {
   /// [apple] and [clock] are for tests: iOS behaviour on any host, and time
   /// that can be moved (peer freshness, back-off, idle links).
-  BleTransport(this._config, this._codec, this._tokens, {bool? apple, DateTime Function()? clock})
-      : _serviceGuid = Guid(_config.bleServiceUuid),
+  BleTransport(this._config, this._codec, this._tokens,
+      {bool? apple, DateTime Function()? clock, Duration peripheralDeadline = const Duration(seconds: 10)})
+      : _peripheralDeadline = peripheralDeadline,
+        _serviceGuid = Guid(_config.bleServiceUuid),
         _txGuid = Guid(_config.bleTxCharUuid),
         _apple = apple ?? (!kIsWeb && (Platform.isIOS || Platform.isMacOS)),
         _now = clock ?? DateTime.now;
@@ -47,6 +49,12 @@ class BleTransport implements MeshTransport {
 
   static const _adapterSettleDelay = Duration(seconds: 1);
   static const _connectTimeout = Duration(seconds: 5);
+
+  /// flutter_blue_plus waits 15 s per step by default. A job blocks the
+  /// radio until its current step ends (an alarm queued behind it included),
+  /// so a peer that stops answering on a live link is given up sooner.
+  static const _discoverTimeout = 10;
+  static const _writeTimeout = 5;
 
   /// Outgoing links kept open at once. Android's controller manages about
   /// seven connections in all, and other phones' links to us count too.
@@ -147,12 +155,12 @@ class BleTransport implements MeshTransport {
   Timer? _rssiTimer;
   int _rssiReads = 0;
   Timer? _peripheralRetry;
+  Timer? _peripheralWatch;
+
+  /// How long the native side may take to report the peripheral up.
+  final Duration _peripheralDeadline;
   Duration _retryWait = _firstRetry;
   DateTime? _lastScanStart;
-
-  /// Wall-clock start of the current scan subscription (results are stamped
-  /// by the wall clock on arrival).
-  DateTime? _scanSince;
   StreamSubscription<List<ScanResult>>? _scanSubscription;
   StreamSubscription<BluetoothAdapterState>? _adapterSub;
   BluetoothAdapterState _adapterState = BluetoothAdapterState.unknown;
@@ -313,10 +321,11 @@ class BleTransport implements MeshTransport {
       offer(e.key, e.value.token ?? _peers[e.key]?.token);
     }
     for (final e in _inbound.entries) {
-      offer(e.key, e.value.token);
+      final token = e.value.token;
+      if (token != null) offer(e.key, token); // unidentified: not a mesh phone (yet)
     }
     for (final e in _peers.entries) {
-      if (now.difference(e.value.lastSeen) < _peerTimeout) offer(e.key, e.value.token);
+      if (_fresh(e.value.lastSeen, now, _peerTimeout)) offer(e.key, e.value.token);
     }
     final targets = byKey.entries.toList()
       ..shuffle(_random) // relays reach different peers first
@@ -329,15 +338,20 @@ class BleTransport implements MeshTransport {
     return _radio.run(priority, () => _withScanPaused(() async {
           final accepted = <String>{};
           var tried = 0;
-          for (final t in targets) {
-            if (generation != _generation) break;
-            // An alarm queued meanwhile does not wait for this job to walk all
-            // its targets: the rest get this message at the next flush (it
-            // stays queued until every peer has it). One target per job at
-            // least, so routine traffic still moves under a stream of alarms.
-            if (tried > 0 && _radio.hasWaitingAbove(priority)) break;
-            tried++;
-            if (await _sendFrame(t.value, frame, generation)) accepted.add(t.key);
+          try {
+            for (final (i, t) in targets.indexed) {
+              if (generation != _generation) break;
+              // An alarm queued meanwhile does not wait for this job to walk
+              // all its targets: the rest get this message at the next flush
+              // (it stays queued until every peer has it). One target per job
+              // at least, so routine traffic still moves under a stream of alarms.
+              if (tried > 0 && _radio.hasWaitingAbove(priority)) break;
+              tried++;
+              _roundAhead = {for (final r in targets.skip(i + 1)) r.value};
+              if (await _sendFrame(t.value, frame, generation)) accepted.add(t.key);
+            }
+          } finally {
+            _roundAhead = const {};
           }
           return accepted;
         }));
@@ -369,14 +383,19 @@ class BleTransport implements MeshTransport {
   /// iPhone is seen only through its link) have their RSSI read every
   /// second. Keeps the service filter: a backgrounded iPhone advertises only
   /// in Apple's "overflow area", which another iPhone reports only to a scan
-  /// for that service (and Android never).
-  void setTracking(bool enabled) {
+  /// for that service (and Android never). With [token], only that peer's
+  /// link is measured (and, on Android, opened back if it holds one to us):
+  /// measuring every linked phone would wake them all and churn the links.
+  void setTracking(bool enabled, {String? token}) {
+    _trackToken = enabled ? token : null;
     if (_tracking == enabled) return;
     _tracking = enabled;
     _rssiTimer?.cancel();
     _rssiTimer = enabled ? Timer.periodic(_rssiEvery, (_) => unawaited(_readLinkRssi())) : null;
     if (_wantScan) _performScan();
   }
+
+  String? _trackToken;
 
   @override
   Future<void> stop() async {
@@ -391,8 +410,11 @@ class BleTransport implements MeshTransport {
     _rssiTimer?.cancel();
     _rssiTimer = null;
     _tracking = false;
+    _trackToken = null;
     _peripheralRetry?.cancel();
     _peripheralRetry = null;
+    _peripheralWatch?.cancel();
+    _peripheralWatch = null;
     _retryWait = _firstRetry;
     await _scanSubscription?.cancel();
     _scanSubscription = null;
@@ -490,8 +512,27 @@ class BleTransport implements MeshTransport {
     }
   }
 
-  /// Returns whether a scan is running afterwards.
-  Future<bool> _scanNow() async {
+  /// Returns whether a scan is running afterwards. One restart at a time:
+  /// overlapping ones would each install a result listener and leak one.
+  Future<bool> _scanNow() {
+    if (_scanStarting) {
+      _scanAgain = true;
+      return Future.value(_scanning);
+    }
+    _scanStarting = true;
+    return _scanOnce().whenComplete(() {
+      _scanStarting = false;
+      if (_scanAgain) {
+        _scanAgain = false;
+        if (_wantScan) unawaited(_scanNow());
+      }
+    });
+  }
+
+  bool _scanStarting = false;
+  bool _scanAgain = false;
+
+  Future<bool> _scanOnce() async {
     // Radio work in progress: its finally re-arms discovery.
     if (!_wantScan || _radioBusy > 0) return _scanning;
     final generation = _generation;
@@ -499,12 +540,12 @@ class BleTransport implements MeshTransport {
     try {
       await FlutterBluePlus.stopScan();
       await _scanSubscription?.cancel();
+      _scanSubscription = null;
       if (generation != _generation) return false;
-      // The result list replays the previous scan's results on listen: they
-      // are old news (flutter_blue_plus stamps results on arrival, by the
-      // wall clock).
-      _scanSince = DateTime.now();
-      _scanSubscription = FlutterBluePlus.scanResults.listen(
+      // onScanResults, not scanResults: listened to while no scan runs, it
+      // does not replay the previous scan's results (old news that would
+      // mark phones that left as present).
+      _scanSubscription = FlutterBluePlus.onScanResults.listen(
         (results) {
           for (final r in results) {
             _onScanResult(r);
@@ -555,13 +596,11 @@ class BleTransport implements MeshTransport {
     final at = result.timeStamp;
     final now = _now();
     // flutter_blue_plus re-emits every result of the scan on each new
-    // advertisement (and the previous scan's on listen). Only a newer
-    // advertisement says the phone is still there; re-reading an old one
-    // would keep a phone that left "present".
-    final since = _scanSince;
-    if (since != null && at.isBefore(since)) return;
+    // advertisement. Only a new advertisement says the phone is still there;
+    // re-reading an old one would keep a phone that left "present". (Equal,
+    // not "after": a clock set back must not hide new advertisements.)
     final last = _resultAt[address];
-    if (last != null && !at.isAfter(last)) return;
+    if (last != null && at == last) return;
     if (_resultAt.length >= 1024) {
       final cutoff = DateTime.now().subtract(_peerTimeout);
       _resultAt.removeWhere((_, t) => t.isBefore(cutoff));
@@ -592,7 +631,7 @@ class BleTransport implements MeshTransport {
     final known = _peers[address];
     if (known != null &&
         known.token == (token ?? known.token) &&
-        now.difference(known.lastSeen) < (_tracking ? _trackingGap : _sightingGap)) {
+        _fresh(known.lastSeen, now, _tracking ? _trackingGap : _sightingGap)) {
       return;
     }
     if (token != null) {
@@ -613,7 +652,7 @@ class BleTransport implements MeshTransport {
   }
 
   void _prunePeers(DateTime now) {
-    _peers.removeWhere((_, p) => now.difference(p.lastSeen) >= _peerTimeout);
+    _peers.removeWhere((_, p) => !_fresh(p.lastSeen, now, _peerTimeout));
     _backoff.removeWhere((_, b) => !b.until.isAfter(now));
     while (_peers.length > _maxPeers) {
       _peers.remove(_peers.keys.first);
@@ -684,7 +723,7 @@ class BleTransport implements MeshTransport {
       for (var i = 0; i < frame.length; i += size) {
         if (generation != _generation) return false;
         final end = min(i + size, frame.length);
-        await link.tx.write(Uint8List.sublistView(frame, i, end), withoutResponse: false);
+        await link.tx.write(Uint8List.sublistView(frame, i, end), withoutResponse: false, timeout: _writeTimeout);
       }
       return true;
     } catch (e) {
@@ -718,7 +757,8 @@ class BleTransport implements MeshTransport {
         // No Service Changed subscription: an iPhone may refuse that CCCD
         // write or answer it with a pairing request; a stale handle simply
         // fails the next write, and the link is rebuilt.
-        final services = await device.discoverServices(subscribeToServicesChanged: false);
+        final services =
+            await device.discoverServices(subscribeToServicesChanged: false, timeout: _discoverTimeout);
         final tx = services
             .firstWhere((s) => s.uuid == _serviceGuid,
                 orElse: () => throw StateError('Mesh service not found'))
@@ -728,13 +768,17 @@ class BleTransport implements MeshTransport {
         if (generation != _generation) throw StateError('Transport stopped');
         // Identity first: who is writing, and "start over" for a receiver
         // that never learnt that a previous link died mid-frame.
-        await tx.write(Frame.identity(_tokens.identity(userId)), withoutResponse: false);
+        await tx.write(Frame.identity(_tokens.identity(userId)), withoutResponse: false, timeout: _writeTimeout);
+        // stop() may have run during the write: its link list did not have
+        // this one, so it must not be kept (the catch below disconnects it).
+        if (generation != _generation) throw StateError('Transport stopped');
         final link = _PeerLink(
           device: device,
           tx: tx,
           lastUsed: _now(),
           token: _peers[address]?.token ?? _inbound[address]?.token,
           held: held,
+          android: _peers[address]?.android ?? false,
         );
         // Drop the link the instant the peer vanishes, so the next send
         // opens a fresh one instead of writing into a dead connection.
@@ -763,12 +807,19 @@ class BleTransport implements MeshTransport {
   /// held links last.
   Future<void> _makeRoom() async {
     while (_links.length >= _maxLinks) {
-      final idle = _links.entries.where((e) => !e.value.held).toList();
-      final pool = idle.isEmpty ? _links.entries.toList() : idle;
+      // Inside a broadcast round the least recently used link is a target the
+      // round has not reached yet: evicting it means reconnecting to it a
+      // moment later. Links the round no longer needs go first, held last.
+      final unheld = _links.entries.where((e) => !e.value.held).toList();
+      final spare = unheld.where((e) => !_roundAhead.contains(e.key)).toList();
+      final pool = spare.isNotEmpty ? spare : (unheld.isNotEmpty ? unheld : _links.entries.toList());
       final oldest = pool.reduce((a, b) => a.value.lastUsed.isBefore(b.value.lastUsed) ? a : b);
       await _closeLink(oldest.key);
     }
   }
+
+  /// Addresses the running broadcast round still has to write to.
+  Set<String> _roundAhead = const {};
 
   Future<void> _onLinkLost(String address) async {
     final held = _links[address]?.held ?? false;
@@ -797,7 +848,7 @@ class BleTransport implements MeshTransport {
   void _closeIdleLinks(DateTime now) {
     if (_tracking) return; // their RSSI is what the searcher follows
     for (final e in _links.entries.toList(growable: false)) {
-      if (!e.value.held && now.difference(e.value.lastUsed) > _linkIdle) {
+      if (!e.value.held && !_fresh(e.value.lastUsed, now, _linkIdle)) {
         unawaited(_closeLink(e.key));
       }
     }
@@ -809,21 +860,41 @@ class BleTransport implements MeshTransport {
   /// Re-evaluated whenever a slot frees up: in the background iOS reports a
   /// peer once per scan, so a peer passed over now may not be reported again.
   void _maybeHold() {
-    if (!_apple || !_wantScan) return;
-    final free = _holdLinks - _links.values.where((l) => l.held).length - _holding.length;
-    if (free <= 0) return;
+    if (!_apple || !_wantScan || !_adapterOn) return;
     final now = _now();
+    final held = _links.entries.where((e) => e.value.held).toList();
+    // A phone is one phone whatever its (rotating) address: tokens already
+    // held or being held are not candidates.
+    final taken = {
+      for (final e in held)
+        if (e.value.token ?? _peers[e.key]?.token case final t?) t,
+      for (final a in _holding)
+        if (_peers[a]?.token case final t?) t,
+    };
     final candidates = _peers.entries
         .where((e) =>
-            now.difference(e.value.lastSeen) < _peerTimeout &&
-            !_links.containsKey(e.key) &&
+            _fresh(e.value.lastSeen, now, _peerTimeout) &&
             !_holding.contains(e.key) &&
+            !(_links[e.key]?.held ?? false) &&
+            (e.value.token == null || !taken.contains(e.value.token)) &&
             !_backedOff(e.key, now))
         .toList()
       ..sort((a, b) => a.value.android != b.value.android
           ? (a.value.android ? -1 : 1)
           : b.value.lastSeen.compareTo(a.value.lastSeen));
-    for (final e in candidates.take(free)) {
+    if (candidates.isEmpty) return;
+    var free = _holdLinks - held.length - _holding.length;
+    // Slots taken by iPhones go to an Android peer that turns up later: other
+    // iPhones can still find this one when it is locked, Android cannot.
+    if (free <= 0 && candidates.first.value.android) {
+      final iphones = held.where((e) => !e.value.android).toList()
+        ..sort((a, b) => a.value.lastUsed.compareTo(b.value.lastUsed));
+      if (iphones.isNotEmpty) {
+        unawaited(_closeLink(iphones.first.key));
+        free = 1;
+      }
+    }
+    for (final e in candidates.take(free < 0 ? 0 : free)) {
       _hold(e.key);
     }
   }
@@ -834,17 +905,30 @@ class BleTransport implements MeshTransport {
     unawaited(_radio.run(MessagePriority.low.index, () async {
       var failed = false;
       try {
-        if (generation != _generation || _links.containsKey(address)) return;
+        if (generation != _generation || !_adapterOn) return;
+        final open = _links[address];
+        if (open != null) {
+          open.held = true; // a link opened for a message becomes the held one
+          return;
+        }
         await _openLink(address, generation, held: true);
       } catch (e) {
         MeshLogger.error('BLE', 'Could not hold a link (${e.runtimeType})');
-        _backOff(address);
+        // A failure with the radio off says nothing about the peer.
+        if (_adapterOn) _backOff(address);
         failed = true;
       } finally {
         _holding.remove(address);
       }
       if (failed && generation == _generation) _maybeHold(); // the slot is free again
     }));
+  }
+
+  /// [t] is within [within] of [now]. A time in the future (the clock was
+  /// set back) is not fresh: it would keep a phone that left "present".
+  static bool _fresh(DateTime t, DateTime now, Duration within) {
+    final d = now.difference(t);
+    return !d.isNegative && d < within;
   }
 
   /// A link is radio contact: linked peers are reported as present (a
@@ -865,11 +949,12 @@ class BleTransport implements MeshTransport {
   /// Tracking: the RSSI of every linked peer, and (Android) a reverse link
   /// to an identified iPhone that holds one to us, so it can be measured too.
   Future<void> _readLinkRssi() async {
-    if (!_tracking || !_wantScan || _rssiReads > 0) return; // last round still running
+    if (!_tracking || !_wantScan || !_adapterOn || _rssiReads > 0) return; // last round still running
     final generation = _generation;
+    final focus = _trackToken;
     for (final e in _links.entries.toList(growable: false)) {
       final token = e.value.token;
-      if (token == null) continue;
+      if (token == null || (focus != null && token != focus)) continue;
       // One radio job per read: an alarm waits for at most one of them.
       _rssiReads++;
       unawaited(_radio.run(MessagePriority.low.index, () async {
@@ -886,28 +971,45 @@ class BleTransport implements MeshTransport {
         }
       }));
     }
+    // Android: the tracked iPhone may only hold a link to us; a GATT client
+    // on that link is what lets us read its RSSI. Only for the tracked peer,
+    // one open at a time, never queued twice.
+    if (focus == null) return;
     final now = _now();
     for (final e in _inbound.entries.toList(growable: false)) {
-      if (e.value.token == null ||
-          _links.containsKey(e.key) ||
-          _opening.contains(e.key) ||
-          _backedOff(e.key, now)) {
+      final address = e.key;
+      if (e.value.token != focus ||
+          _links.containsKey(address) ||
+          _opening.contains(address) ||
+          _reverseOpens.contains(address) ||
+          _backedOff(address, now)) {
         continue;
       }
-      final generation = _generation;
+      _reverseOpens.add(address);
       unawaited(_radio.run(MessagePriority.low.index, () async {
         try {
-          if (generation == _generation && _tracking && !_links.containsKey(e.key)) {
-            // A connect under a running scan crawls on Android.
-            await _withScanPaused(() => _openLink(e.key, generation));
+          // Checked again: while it waited, the phone may have left or failed.
+          if (generation != _generation ||
+              !_tracking ||
+              _links.containsKey(address) ||
+              _inbound[address]?.token != focus ||
+              _backedOff(address, _now())) {
+            return;
           }
+          // A connect under a running scan crawls on Android.
+          await _withScanPaused(() => _openLink(address, generation));
         } catch (_) {
-          _backOff(e.key);
+          if (_adapterOn) _backOff(address);
+        } finally {
+          _reverseOpens.remove(address);
         }
       }));
-      break; // one at a time: the next tick picks the next
+      break;
     }
   }
+
+  /// Reverse links queued by tracking (not yet in [_opening]).
+  final _reverseOpens = <String>{};
 
   // ---------------------------------------------------------------------------
   // Peripheral
@@ -927,6 +1029,18 @@ class BleTransport implements MeshTransport {
       if (ok != true) {
         MeshLogger.ble('Peripheral could not start');
         _peripheralFailed();
+      } else {
+        // The verdict comes later (service added, advertising started). A
+        // stack that never answers must not leave the phone silently
+        // undiscoverable while it reports nothing wrong.
+        _peripheralWatch?.cancel();
+        _peripheralWatch = Timer(_peripheralDeadline, () {
+          _peripheralWatch = null;
+          if (_wantPeripheral && _adapterOn && !(_advertising && _serving) && _peripheralRetry == null) {
+            MeshLogger.ble('Peripheral did not come up in time');
+            _peripheralFailed();
+          }
+        });
       }
     } on MissingPluginException {
       MeshLogger.ble('BLE peripheral not available on this platform');
@@ -972,6 +1086,8 @@ class BleTransport implements MeshTransport {
       await Future<void>.delayed(_adapterSettleDelay);
       if (generation != _generation || _adapterState != BluetoothAdapterState.on) return;
       MeshLogger.ble('Adapter on: re-establishing');
+      // Failures while the radio was down say nothing about the peers.
+      _backoff.clear();
       if (!(_advertising && _serving)) {
         _peripheralRetry?.cancel();
         _peripheralRetry = null;
@@ -1001,14 +1117,10 @@ class BleTransport implements MeshTransport {
         if (id is! String || _links.containsKey(id) || _opening.contains(id) || _inbound.containsKey(id)) {
           return;
         }
+        // Every LE link on the phone is reported here — a smartwatch's too.
+        // It counts (and is held) only once it writes our network's
+        // identity, which every mesh central does first (see _onChunk).
         _inbound[id] = _Inbound();
-        // Android drops a connection no local app holds: hold it for the
-        // central (an iPhone keeps this link open to be reachable).
-        unawaited(_channel
-            .invokeMethod<void>('holdInbound', {'deviceId': id})
-            .catchError((Object e) => MeshLogger.error('BLE', 'Could not hold an incoming link (${e.runtimeType})')));
-        // A phone that connects to us is in range: what waits for it can go.
-        if (!_sightings.isClosed) _sightings.add(const PeerSighting(transport: TransportType.ble));
       case 'onBleDisconnected':
         if (args is Map && args['deviceId'] is String) {
           final id = args['deviceId'] as String;
@@ -1024,6 +1136,8 @@ class BleTransport implements MeshTransport {
         if (error == 1 || error == 5) _advertiseUnsupported = true;
         if (_advertising && _serving) {
           _advertiseFailed = false;
+          _peripheralWatch?.cancel();
+          _peripheralWatch = null;
           _peripheralRetry?.cancel();
           _peripheralRetry = null;
           _retryWait = _firstRetry;
@@ -1044,7 +1158,15 @@ class BleTransport implements MeshTransport {
       _readers[device]?.reset();
       final parsed = PeerTokens.fromIdentity(identity);
       if (parsed == null || parsed.net != _tokens.netTag) return;
-      _inbound[device]?.token = parsed.token;
+      final inbound = _inbound[device];
+      if (inbound != null && inbound.token == null) {
+        inbound.token = parsed.token;
+        // Android drops a connection no local app holds: hold it for the
+        // central (an iPhone keeps this link open to be reachable).
+        unawaited(_channel
+            .invokeMethod<void>('holdInbound', {'deviceId': device})
+            .catchError((Object e) => MeshLogger.error('BLE', 'Could not hold an incoming link (${e.runtimeType})')));
+      }
       final link = _links[device];
       if (link != null) link.token ??= parsed.token;
       if (!_sightings.isClosed) {
@@ -1145,12 +1267,18 @@ class _PeerLink {
     required this.lastUsed,
     this.token,
     this.held = false,
+    this.android = false,
   });
 
   final BluetoothDevice device;
   final BluetoothCharacteristic tx;
   String? token;
-  final bool held;
+
+  /// iOS: kept open while idle (see BleTransport._maybeHold).
+  bool held;
+
+  /// The peer advertised like an Android phone.
+  final bool android;
   DateTime lastUsed;
 
   StreamSubscription<BluetoothConnectionState>? watch;
