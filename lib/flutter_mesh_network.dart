@@ -13,4 +13,5 @@ export 'src/models/mesh_node.dart';
 export 'src/protocol/codec.dart' show MeshCodec;
 export 'src/protocol/frame.dart' show Frame, FrameReader;
 export 'src/storage/mesh_store.dart' show MeshStore, MemoryMeshStore;
+export 'src/transport/ble_transport.dart' show BleStatus;
 export 'src/transport/transport.dart' show MeshTransport, PeerSighting;

@@ -278,6 +278,27 @@ void main() {
       expect(ns[1].mesh.neighborCount, 1, reason: 'token and owner are one neighbour');
     });
 
+    test('a sender heard only through a relay is recognised when it comes into range', () async {
+      final ns = await network(['a', 'b', 'c']);
+      chain(ns); // a — b — c: c hears a only through b
+      await ns[0].mesh.sendText('uzaktan');
+      await settle();
+      final heard = ns[2].mesh.knownNodes['a']!;
+      expect(heard.lastSighted, isNull, reason: 'a relayed message is not radio contact');
+
+      ns[2].radio.sight(ns[0].radio, rssi: -77); // a walks up to c
+      await settle();
+      final a = ns[2].mesh.knownNodes['a']!;
+      expect(a.signalStrength, -77);
+      expect(a.lastSighted, isNotNull);
+      expect(ns[2].mesh.neighborCount, 1, reason: 'counted under its owner, once');
+
+      await ns[0].mesh.sendText('yine');
+      await settle();
+      expect(ns[2].mesh.knownNodes['a']!.lastSighted, a.lastSighted,
+          reason: 'a later message keeps the last radio contact');
+    });
+
     test('an SOS stays until it is cancelled', () async {
       final ns = await network(['a', 'b']);
       chain(ns);

@@ -35,8 +35,13 @@ class MeshNode {
   /// Timestamp of the most recent communication with this node.
   final DateTime lastSeen;
 
-  /// Received signal strength indicator (RSSI) in dBm.
+  /// Received signal strength indicator (RSSI) in dBm, as of [lastSighted].
   final int signalStrength;
+
+  /// When this node was last seen directly in radio range (its own BLE
+  /// advertisement), as opposed to [lastSeen], which a relayed message also
+  /// moves. `null` until it is first sighted. Live state only: not stored.
+  final DateTime? lastSighted;
 
   const MeshNode({
     required this.id,
@@ -49,6 +54,7 @@ class MeshNode {
     this.connectionType,
     required this.lastSeen,
     this.signalStrength = 0,
+    this.lastSighted,
   });
 
   /// Whether the node was seen within the last [threshold] (default 5 min).
@@ -77,6 +83,7 @@ class MeshNode {
     TransportType? connectionType,
     DateTime? lastSeen,
     int? signalStrength,
+    DateTime? lastSighted,
   }) {
     return MeshNode(
       id: id,
@@ -89,6 +96,7 @@ class MeshNode {
       connectionType: connectionType ?? this.connectionType,
       lastSeen: lastSeen ?? this.lastSeen,
       signalStrength: signalStrength ?? this.signalStrength,
+      lastSighted: lastSighted ?? this.lastSighted,
     );
   }
 

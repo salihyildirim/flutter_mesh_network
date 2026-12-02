@@ -19,7 +19,9 @@ final class MeshConnectivityHandler: NSObject {
     private var session: MCSession?
     private var advertiser: MCNearbyServiceAdvertiser?
     private var browser: MCNearbyServiceBrowser?
-    private weak var methodChannel: FlutterMethodChannel?
+    /// Strong for the same reason as in BlePeripheralHandler: nothing else
+    /// keeps the channel alive after registration.
+    private var methodChannel: FlutterMethodChannel?
 
     private var serviceType = defaultServiceType
     private var userId = ""

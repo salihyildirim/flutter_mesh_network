@@ -349,16 +349,21 @@ class MeshRouter {
     MeshLogger.mesh('Received ${message.type.name} (hop ${message.hopCount})');
   }
 
-  /// The previous hop is a neighbour: remember which user owns its token.
+  /// Remembers which user owns the tokens of the previous hop and of the
+  /// sender. A token is derived from the user id (and the network key), so
+  /// the mapping cannot be forged; learning the sender's lets its own
+  /// advertisement be recognised as soon as it is in range, even if its
+  /// messages so far only arrived through relays.
   void _learnRoute(MeshMessage message) {
     final hop = message.lastHop;
-    if (hop == null) return;
-    if (_tokenOwners.length >= 4096) _tokenOwners.clear();
-    final token = _tokens.of(hop);
-    _tokenOwners[token] = hop;
-    // A neighbour counted by token so far is the same phone: count it once.
-    final seen = _neighbours.remove(token);
-    if (seen != null) _neighbours[hop] = seen;
+    for (final id in {if (hop != null) hop, message.senderId}) {
+      if (_tokenOwners.length >= 4096) _tokenOwners.clear();
+      final token = _tokens.of(id);
+      _tokenOwners[token] = id;
+      // A neighbour counted by token so far is the same phone: count it once.
+      final seen = _neighbours.remove(token);
+      if (seen != null) _neighbours[id] = seen;
+    }
   }
 
   void _updateSender(MeshMessage message, DateTime now) {
@@ -378,6 +383,7 @@ class MeshRouter {
       connectionType: previous?.connectionType,
       lastSeen: previous != null && previous.lastSeen.isAfter(heard) ? previous.lastSeen : heard,
       signalStrength: previous?.signalStrength ?? 0,
+      lastSighted: previous?.lastSighted,
     );
     _putNode(node, previous: previous);
   }
@@ -421,6 +427,7 @@ class MeshRouter {
             connectionType: sighting.transport,
             lastSeen: now,
             signalStrength: sighting.rssi ?? previous?.signalStrength ?? 0,
+            lastSighted: now,
           ),
           previous: previous,
         );

@@ -206,7 +206,7 @@ void main() {
 
     test('stable, short, distinct and not the id itself', () {
       expect(open.of('user-1'), open.of('user-1'));
-      expect(open.of('user-1'), hasLength(12));
+      expect(open.of('user-1'), hasLength(8));
       expect(open.of('user-1'), isNot(open.of('user-2')));
       expect(open.of('user-1'), isNot(contains('user')));
     });
@@ -220,21 +220,40 @@ void main() {
       expect(team.netTag, PeerTokens(key()).netTag);
     });
 
-    test('parsed from Android service data and from the iOS local name', () {
+    test('parsed from Android service data, the iOS local name and a link identity', () {
       final token = team.of('user-1');
       expect(PeerTokens.parse(name: '', serviceData: team.serviceData('user-1')),
           (net: team.netTag, token: token));
-      expect(PeerTokens.parse(name: team.advertisedName('user-1')), (net: team.netTag, token: token));
-      expect(PeerTokens.parse(name: team.advertisedName('user-1').toUpperCase())?.token, token);
+      expect(PeerTokens.parse(name: team.advertisedName('user-1'), hasService: true),
+          (net: team.netTag, token: token));
+      expect(PeerTokens.fromIdentity(team.identity('user-1')), (net: team.netTag, token: token));
+    });
+
+    test('fits the advertisement: iOS name 8 bytes, Android service data 7 bytes', () {
+      // Apple: 28 bytes for the initial packet; a 128-bit UUID takes 18, a
+      // name's header 2, so the name gets 8. Android scan response: 31 bytes,
+      // 128-bit service data header 18, so 13 for the data.
+      for (final id in ['a', 'user-1', 'ç' * 40]) {
+        expect(utf8.encode(team.advertisedName(id)), hasLength(lessThanOrEqualTo(8)), reason: id);
+        expect(team.serviceData(id), hasLength(7));
+      }
+    });
+
+    test('a name is not a token unless the advertisement lists the mesh service', () {
+      final name = team.advertisedName('user-1');
+      expect(PeerTokens.parse(name: name), isNull, reason: 'any device can be called 8 letters');
+      expect(PeerTokens.parse(name: 'Speaker1', hasService: true)?.net, isNot(team.netTag));
     });
 
     test('anything else carries no token', () {
       expect(PeerTokens.parse(name: ''), isNull);
-      expect(PeerTokens.parse(name: 'MSH_Ahmet'), isNull, reason: '0.1.x advertisement');
-      expect(PeerTokens.parse(name: 'MSH2${'a' * 12}'), isNull, reason: '0.2.0-pre layout');
-      expect(PeerTokens.parse(name: 'MSH3${'z' * 16}'), isNull);
+      expect(PeerTokens.parse(name: 'MSH_Ahmet', hasService: true), isNull, reason: '0.1.x advertisement');
+      expect(PeerTokens.parse(name: 'MSH3${'z' * 16}', hasService: true), isNull, reason: 'old, cut by iOS');
+      expect(PeerTokens.parse(name: 'abc!defg', hasService: true), isNull);
       expect(PeerTokens.parse(name: 'x', serviceData: [1, 2, 3]), isNull);
-      expect(PeerTokens.parse(name: 'x', serviceData: [9, 0, 0, 1, 2, 3, 4, 5, 6]), isNull);
+      expect(PeerTokens.parse(name: 'x', serviceData: [3, 0, 0, 1, 2, 3, 4, 5, 6]), isNull,
+          reason: 'version 3 layout');
+      expect(PeerTokens.fromIdentity([1, 2, 3]), isNull);
     });
   });
 

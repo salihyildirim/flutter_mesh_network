@@ -22,6 +22,34 @@ abstract final class Frame {
   /// sender cannot make a receiver buffer more than this.
   static const maxBodyLength = 64 * 1024;
 
+  /// First body byte of an identity frame (message bodies start with the
+  /// codec's 0x00 or 0x01, so the codec rejects it if an old node gets one).
+  static const identityKind = 0xFF;
+
+  /// The first write on every link a central opens: who is writing (network
+  /// tag and token, `PeerTokens.identity`) and "start over". A sender that
+  /// lost a link mid-frame resends the whole frame on a new link; a receiver
+  /// that is never told about the disconnect (the iOS peripheral role) must
+  /// not glue the resend onto the remains of the first attempt.
+  static Uint8List identity(List<int> id) => wrap([identityKind, 1, ...id]);
+
+  /// The identity carried by [chunk] if the chunk is exactly an identity frame.
+  static List<int>? identityOf(List<int> chunk) {
+    const bodyLength = 2 + 6;
+    if (chunk.length != headerLength + bodyLength ||
+        chunk[0] != magic ||
+        chunk[1] != version ||
+        chunk[2] != 0 ||
+        chunk[3] != 0 ||
+        chunk[4] != 0 ||
+        chunk[5] != bodyLength ||
+        chunk[6] != identityKind ||
+        chunk[7] != 1) {
+      return null;
+    }
+    return chunk.sublist(headerLength + 2);
+  }
+
   /// Wraps [body] into a frame.
   static Uint8List wrap(List<int> body) {
     if (body.length > maxBodyLength) {

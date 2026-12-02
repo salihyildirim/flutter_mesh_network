@@ -14,7 +14,12 @@ import Foundation
 /// Android peers. All state is touched on the main queue.
 final class BlePeripheralHandler: NSObject {
 
-    private weak var channel: FlutterMethodChannel?
+    /// Strong: the engine keeps only the handler block, not the channel. A
+    /// weak reference here went nil right after registration, and every
+    /// received chunk was then dropped while the write was still answered
+    /// `.success`. (No cycle: the channel reaches the engine through a relay
+    /// that holds it weakly.)
+    private var channel: FlutterMethodChannel?
     private var manager: CBPeripheralManager?
     private var service: CBMutableService?
     private var txUUID: CBUUID?
@@ -76,6 +81,9 @@ final class BlePeripheralHandler: NSObject {
     private func bringUp() {
         guard let manager = manager, manager.state == .poweredOn, let service = service else { return }
         if !serving {
+            // After a radio power cycle the old registration is gone or stale:
+            // start from a clean database instead of risking "already added".
+            manager.removeAllServices()
             manager.add(service)
         } else if !advertising, !manager.isAdvertising {
             manager.startAdvertising([
@@ -85,11 +93,12 @@ final class BlePeripheralHandler: NSObject {
         }
     }
 
-    private func report() {
-        channel?.invokeMethod(
-            "onPeripheralState",
-            arguments: ["advertising": advertising, "serving": serving]
-        )
+    /// [error]: set when something failed, so Dart tries again later
+    /// (-1: no AdvertiseCallback-style code on iOS).
+    private func report(error: Int? = nil) {
+        var state: [String: Any] = ["advertising": advertising, "serving": serving]
+        if let error = error { state["error"] = error }
+        channel?.invokeMethod("onPeripheralState", arguments: state)
     }
 
     private func log(_ message: String) {
@@ -128,7 +137,7 @@ extension BlePeripheralHandler: CBPeripheralManagerDelegate {
         if let error = error {
             log("Service failed: \(error.localizedDescription)")
             serving = false
-            report()
+            report(error: -1)
             return
         }
         serving = true
@@ -140,10 +149,11 @@ extension BlePeripheralHandler: CBPeripheralManagerDelegate {
         advertising = error == nil
         if let error = error {
             log("Advertising failed: \(error.localizedDescription)")
+            report(error: -1)
         } else {
             log("Advertising")
+            report()
         }
-        report()
     }
 
     func peripheralManager(_ peripheral: CBPeripheralManager, didReceiveWrite requests: [CBATTRequest]) {

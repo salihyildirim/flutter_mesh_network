@@ -125,6 +125,16 @@ class MeshNetwork {
   List<TransportType> get activeTransports =>
       [for (final t in _transports.where((t) => t.isActive)) t.type];
 
+  /// Which way BLE works right now: others can reach this phone
+  /// (`discoverable`), it can find them (`discovering`), and whether
+  /// scanning is blocked by Location being off (Android 11 and below).
+  /// A phone that only scans can send but not receive; one that only
+  /// advertises can receive but not deliver replies. `null` without BLE.
+  BleStatus? get bleStatus => _ble?.status;
+
+  /// Emits [bleStatus] each time it changes.
+  Stream<BleStatus> get onBleStatusChanged => _ble?.statusChanges ?? const Stream.empty();
+
   /// Emits [activeTransports] each time it changes. Bluetooth coming back
   /// on is not the moment the mesh works again — advertising and discovery
   /// are re-established seconds later — so an indicator such as "listening"
@@ -263,6 +273,16 @@ class MeshNetwork {
   /// Stops [onDeviceSighted] and returns to duty-cycled discovery.
   void stopDeviceScan() => _ble?.setDeviceScan(false);
 
+  /// Keeps discovery of this network's peers running without pause, with
+  /// an RSSI update per peer about twice a second in [knownNodes]
+  /// (`signalStrength`, `lastSighted`) and [onNodeChanged] — e.g. to guide
+  /// a searcher towards a teammate's phone. Costs battery: call
+  /// [stopPeerTracking] when done.
+  void startPeerTracking() => _ble?.setTracking(true);
+
+  /// Returns to duty-cycled discovery.
+  void stopPeerTracking() => _ble?.setTracking(false);
+
   BleTransport? get _ble {
     for (final t in _transports) {
       if (t is BleTransport) return t;
@@ -390,14 +410,30 @@ class MeshNetwork {
   }
 
   /// Sends an application-defined command (typically JSON) to everyone or
-  /// to [targetId], at high priority with [MeshConfig.commandTtl].
-  Future<MeshMessage> sendCommand(String payload, {String? targetId}) => _router.send(
+  /// to [targetId]. By default at high priority with [MeshConfig.commandTtl]
+  /// and the configured hop limit. Radio work runs by priority, so an urgent
+  /// command (e.g. an evacuation alarm, [MessagePriority.critical]) overtakes
+  /// routine ones queued before it; routine chatter can use a lower
+  /// priority, fewer hops ([maxHops]) and a shorter life ([ttl], at most
+  /// [MeshConfig.commandTtl]).
+  Future<MeshMessage> sendCommand(
+    String payload, {
+    String? targetId,
+    MessagePriority priority = MessagePriority.high,
+    int? maxHops,
+    Duration? ttl,
+  }) {
+    if (maxHops != null && maxHops < 1) throw ArgumentError.value(maxHops, 'maxHops', 'Must be at least 1');
+    if (ttl != null && ttl <= Duration.zero) throw ArgumentError.value(ttl, 'ttl', 'Must be positive');
+    return _router.send(
         type: MessageType.command,
-        priority: MessagePriority.high,
+        priority: priority,
         payload: payload,
-        ttl: config.commandTtl,
+        ttl: ttl == null || ttl > config.commandTtl ? config.commandTtl : ttl,
         targetId: targetId,
+        maxHops: maxHops,
       );
+  }
 
   /// Broadcasts the user's position as a beacon (three hops).
   Future<MeshMessage> broadcastLocation({
