@@ -115,7 +115,7 @@ class FakeRadio implements MeshTransport {
   }
 
   /// Simulates discovering [other] by its advertisement.
-  void sight(FakeRadio other, {int rssi = -60}) => _seen.add(PeerSighting(
+  void sight(FakeRadio other, {int? rssi = -60}) => _seen.add(PeerSighting(
         transport: TransportType.ble,
         token: tokens.of(other.userId!),
         rssi: rssi,

@@ -407,6 +407,7 @@ class MeshRouter {
       lastSeen: previous != null && previous.lastSeen.isAfter(heard) ? previous.lastSeen : heard,
       signalStrength: previous?.signalStrength ?? 0,
       lastSighted: previous?.lastSighted,
+      signalAt: previous?.signalAt,
     );
     _putNode(node, previous: previous);
   }
@@ -451,6 +452,7 @@ class MeshRouter {
             lastSeen: now,
             signalStrength: sighting.rssi ?? previous?.signalStrength ?? 0,
             lastSighted: now,
+            signalAt: sighting.rssi != null ? now : previous?.signalAt,
           ),
           previous: previous,
         );

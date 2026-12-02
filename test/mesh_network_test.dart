@@ -292,6 +292,25 @@ void main() {
       expect(ns[1].mesh.neighborCount, 1);
     });
 
+    test('a link is contact without a signal reading: lastSighted moves, signalAt does not', () async {
+      final ns = await network(['a', 'b']);
+      chain(ns);
+      await ns[0].mesh.sendText('tanış');
+      await settle();
+      ns[1].radio.sight(ns[0].radio, rssi: -48); // advertisement: measured
+      await settle();
+      final measured = ns[1].mesh.knownNodes['a']!;
+      expect([measured.signalStrength, measured.signalAt], [-48, measured.lastSighted]);
+
+      await Future<void>.delayed(const Duration(milliseconds: 5));
+      ns[1].radio.sight(ns[0].radio, rssi: null); // a held link: present, not measured
+      await settle();
+      final linked = ns[1].mesh.knownNodes['a']!;
+      expect(linked.lastSighted!.isAfter(measured.lastSighted!), isTrue);
+      expect(linked.signalAt, measured.signalAt, reason: 'the -48 dBm is as old as it was');
+      expect(linked.signalStrength, -48);
+    });
+
     test('a sender heard only through a relay is recognised when it comes into range', () async {
       final ns = await network(['a', 'b', 'c']);
       chain(ns); // a — b — c: c hears a only through b
