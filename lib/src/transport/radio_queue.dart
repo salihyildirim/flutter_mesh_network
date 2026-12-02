@@ -12,6 +12,10 @@ class RadioQueue {
   var _seq = 0;
   var _busy = false;
 
+  /// Whether a job of higher priority than [priority] is waiting: a long
+  /// running job can yield the radio between its steps.
+  bool hasWaitingAbove(int priority) => _pending.any((j) => j.priority > priority);
+
   /// Runs [job] once the radio is free; higher [priority] goes first.
   /// Completes with whatever [job] returns or throws.
   Future<T> run<T>(int priority, Future<T> Function() job) {

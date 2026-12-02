@@ -215,6 +215,7 @@ class BleTransport implements MeshTransport {
         discoverable: _advertising && _serving && _adapterOn,
         discovering: _scanning && _adapterOn,
         advertiseFailed: _advertiseFailed && _adapterOn,
+        advertiseUnsupported: _advertiseUnsupported,
         locationOff: _locationOff,
       );
 
@@ -289,10 +290,19 @@ class BleTransport implements MeshTransport {
     // a link we hold and (Android) by a link it holds to us. An open link
     // is presence in itself — a locked iPhone is never seen advertising.
     final byKey = <String, String>{};
+    // A critical message (an evacuation alarm) is not held back by a peer's
+    // back-off — routine traffic may have earned it at the edge of range, and
+    // the phone may be reachable again; those peers are tried last.
+    final critical = message.priority == MessagePriority.critical;
+    final late = <String>{};
     void offer(String address, String? token) {
       if (token != null && route.contains(token)) return;
       final key = token ?? '?$address';
-      if (delivered.contains(key) || _backedOff(address, now)) return;
+      if (delivered.contains(key)) return;
+      if (_backedOff(address, now)) {
+        if (!critical) return;
+        late.add(key);
+      }
       final had = byKey[key];
       if (had == null || (!_links.containsKey(had) && _links.containsKey(address))) {
         byKey[key] = address;
@@ -308,15 +318,25 @@ class BleTransport implements MeshTransport {
     for (final e in _peers.entries) {
       if (now.difference(e.value.lastSeen) < _peerTimeout) offer(e.key, e.value.token);
     }
-    final targets = byKey.entries.toList()..shuffle(_random); // relays reach different peers first
+    final targets = byKey.entries.toList()
+      ..shuffle(_random) // relays reach different peers first
+      ..sort((a, b) => (late.contains(a.key) ? 1 : 0) - (late.contains(b.key) ? 1 : 0));
     if (targets.isEmpty) return const {};
 
     final frame = _codec.encode(message, now: now);
     final generation = _generation;
-    return _radio.run(message.priority.index, () => _withScanPaused(() async {
+    final priority = message.priority.index;
+    return _radio.run(priority, () => _withScanPaused(() async {
           final accepted = <String>{};
+          var tried = 0;
           for (final t in targets) {
             if (generation != _generation) break;
+            // An alarm queued meanwhile does not wait for this job to walk all
+            // its targets: the rest get this message at the next flush (it
+            // stays queued until every peer has it). One target per job at
+            // least, so routine traffic still moves under a stream of alarms.
+            if (tried > 0 && _radio.hasWaitingAbove(priority)) break;
+            tried++;
             if (await _sendFrame(t.value, frame, generation)) accepted.add(t.key);
           }
           return accepted;
@@ -435,8 +455,17 @@ class BleTransport implements MeshTransport {
     _maybeHold();
     if (_apple) {
       // One continuous scan, which iOS duty-cycles in the background on its
-      // own; only a scan that failed or stopped is started again.
-      if (!_scanning || !FlutterBluePlus.isScanningNow) _performScan();
+      // own. iOS reports each phone once per scan, so while the app is awake
+      // (this timer runs only then) the scan is renewed now and then: phones
+      // still in range are seen again and stay delivery targets. A scan that
+      // failed or stopped is started again.
+      final last = _lastScanStart;
+      if (!_scanning ||
+          !FlutterBluePlus.isScanningNow ||
+          last == null ||
+          now.difference(last) >= _keepOpenRestart) {
+        _performScan();
+      }
       return;
     }
     if (_scanning && _keepScanOpen && FlutterBluePlus.isScanningNow) {
@@ -869,7 +898,8 @@ class BleTransport implements MeshTransport {
       unawaited(_radio.run(MessagePriority.low.index, () async {
         try {
           if (generation == _generation && _tracking && !_links.containsKey(e.key)) {
-            await _openLink(e.key, generation);
+            // A connect under a running scan crawls on Android.
+            await _withScanPaused(() => _openLink(e.key, generation));
           }
         } catch (_) {
           _backOff(e.key);
@@ -1044,6 +1074,7 @@ class BleStatus {
     required this.discoverable,
     required this.discovering,
     this.advertiseFailed = false,
+    this.advertiseUnsupported = false,
     this.locationOff = false,
   });
 
@@ -1058,6 +1089,10 @@ class BleStatus {
   /// opposed to [discoverable] still being false while it starts.
   final bool advertiseFailed;
 
+  /// This phone cannot advertise at all (no peripheral support, or the
+  /// advertisement does not fit): nobody can reach it; retrying cannot help.
+  final bool advertiseUnsupported;
+
   /// Scanning failed because Location is off (Android 11 and below scan
   /// only with Location on).
   final bool locationOff;
@@ -1068,14 +1103,15 @@ class BleStatus {
       other.discoverable == discoverable &&
       other.discovering == discovering &&
       other.advertiseFailed == advertiseFailed &&
+      other.advertiseUnsupported == advertiseUnsupported &&
       other.locationOff == locationOff;
 
   @override
-  int get hashCode => Object.hash(discoverable, discovering, advertiseFailed, locationOff);
+  int get hashCode => Object.hash(discoverable, discovering, advertiseFailed, advertiseUnsupported, locationOff);
 
   @override
   String toString() => 'BleStatus(discoverable: $discoverable, discovering: $discovering, '
-      'advertiseFailed: $advertiseFailed, locationOff: $locationOff)';
+      'advertiseFailed: $advertiseFailed, advertiseUnsupported: $advertiseUnsupported, locationOff: $locationOff)';
 }
 
 class _Peer {

@@ -278,6 +278,25 @@ void main() {
       expect(ns[1].mesh.neighborCount, 1, reason: 'token and owner are one neighbour');
     });
 
+    test('background chatter (low priority) does not keep the radio hunting; anything else does',
+        () async {
+      final ns = await network(['a']); // nobody in range: nothing is ever delivered
+      await ns[0].mesh.sendCommand('buradayım', priority: MessagePriority.low, maxHops: 1);
+      await settle();
+      expect(ns[0].radio.urgent, isFalse, reason: 'low priority waits for an ordinary scan window');
+      await ns[0].mesh.sendCommand('TAHLİYE', priority: MessagePriority.critical);
+      await settle();
+      expect(ns[0].radio.urgent, isTrue);
+    });
+
+    test('sendCommand refuses a hop limit below 1 and a non-positive life; caps the life', () async {
+      final ns = await network(['a']);
+      expect(() => ns[0].mesh.sendCommand('x', maxHops: 0), throwsArgumentError);
+      expect(() => ns[0].mesh.sendCommand('x', ttl: Duration.zero), throwsArgumentError);
+      final m = await ns[0].mesh.sendCommand('x', ttl: const Duration(days: 9));
+      expect(m.expiresAt.difference(m.createdAt), const MeshConfig().commandTtl);
+    });
+
     test('a phone sighted before its first message counts as sighted once the message names it',
         () async {
       final ns = await network(['a', 'b']);

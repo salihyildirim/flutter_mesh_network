@@ -600,7 +600,10 @@ class MeshRouter {
   /// Transports hunt for peers harder exactly while something waits for
   /// its first identified peer.
   void _updateUrgency() {
-    final urgent = _running && _queue.any((p) => !p.reached);
+    // Background chatter (low priority) waits for the next ordinary scan
+    // window: it must not keep the radio open and drain the battery.
+    final urgent = _running &&
+        _queue.any((p) => !p.reached && p.message.priority != MessagePriority.low);
     for (final t in _transports) {
       t.setUrgentDiscovery(urgent);
     }

@@ -54,8 +54,9 @@ void main() {
   String address() => 'AA:BB:CC:00:${((serial ~/ 256) % 256).toRadixString(16).padLeft(2, '0')}:'
       '${(serial++ % 256).toRadixString(16).padLeft(2, '0')}';
 
-  Future<BleTransport> started({bool apple = false}) async {
-    final t = BleTransport(_config, MeshCodec(_config), _tokens, apple: apple, clock: () => now);
+  Future<BleTransport> started({bool apple = false, MeshConfig? config}) async {
+    final c = config ?? _config;
+    final t = BleTransport(c, MeshCodec(c), _tokens, apple: apple, clock: () => now);
     transports.add(t);
     await t.start(userId: 'me', userName: 'Me');
     return t;
@@ -75,12 +76,14 @@ void main() {
       TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger.handlePlatformMessage(
           _channel.name, const StandardMethodCodec().encodeMethodCall(MethodCall(method, args)), (_) {});
 
-  MeshMessage message(String text, {String from = 'me'}) => MeshMessage(
+  MeshMessage message(String text,
+          {String from = 'me', MessagePriority priority = MessagePriority.normal}) =>
+      MeshMessage(
         id: 'm${serial++}',
         senderId: from,
         senderName: 'Me',
         type: MessageType.text,
-        priority: MessagePriority.normal,
+        priority: priority,
         payload: text,
         createdAt: now,
         expiresAt: now.add(const Duration(minutes: 10)),
@@ -88,6 +91,54 @@ void main() {
       );
 
   List<int> identityOf(String user) => Frame.identity(_tokens.identity(user));
+
+  test('an evacuation alarm (critical) is not held back by a back-off routine traffic earned',
+      () async {
+    final t = await started();
+    final a = phone()..acceptWrites = false; // at the edge: writes fail
+    advertiseAndroid(a, 'a');
+    await settle();
+    expect(await t.broadcast(message('buradayım', priority: MessagePriority.low)), isEmpty);
+    a.acceptWrites = true; // closer now
+    final before = a.connects;
+    expect(await t.broadcast(message('rutin')), isEmpty, reason: 'routine traffic respects back-off');
+    expect(a.connects, before);
+    expect(await t.broadcast(message('TAHLİYE', priority: MessagePriority.critical)), {_tokens.of('a')});
+  });
+
+  test('a job walking many targets yields to an alarm queued meanwhile', () async {
+    final t = await started();
+    final peers = [for (var i = 0; i < 3; i++) phone()];
+    for (final (i, p) in peers.indexed) {
+      advertiseAndroid(p, 'p$i');
+    }
+    await settle();
+    now = now.add(const Duration(seconds: 10));
+    // The routine job takes the radio at once; the alarm is queued behind it.
+    final low = t.broadcast(message('buradayım', priority: MessagePriority.low));
+    final alarm = t.broadcast(message('TAHLİYE', priority: MessagePriority.critical));
+    expect(await low, hasLength(1), reason: 'stops after one target: the alarm is waiting');
+    expect(await alarm, hasLength(3));
+  });
+
+  test('iOS: while the app is awake the scan is renewed, so phones in range are seen again',
+      () async {
+    await started(apple: true, config: MeshConfig(networkKey: _key, bleRescanInterval: const Duration(milliseconds: 50)));
+    final starts = fbp.scanStarts.length;
+    await Future<void>.delayed(const Duration(milliseconds: 150));
+    expect(fbp.scanStarts.length, starts, reason: 'not before a minute has passed');
+    now = now.add(const Duration(minutes: 1, seconds: 1));
+    await Future<void>.delayed(const Duration(milliseconds: 150));
+    expect(fbp.scanStarts.length, greaterThan(starts));
+  });
+
+  test('a phone that cannot advertise at all says so (retrying cannot help)', () async {
+    final t = await started();
+    await fromNative('onPeripheralState', {'advertising': false, 'serving': false, 'error': 5});
+    await settle();
+    expect(t.status.advertiseUnsupported, isTrue);
+    expect(t.peripheralRetryPending, isFalse);
+  });
 
   test('a phone that stopped advertising is not kept present by the re-emitted scan list', () async {
     final t = await started();
@@ -98,6 +149,9 @@ void main() {
     await settle();
     for (var i = 0; i < 3; i++) {
       now = now.add(const Duration(seconds: 5));
+      // Results are stamped by the wall clock on arrival: real advertisements
+      // of one phone are ~100 ms apart, never within the same instant.
+      await Future<void>.delayed(const Duration(milliseconds: 5));
       advertiseAndroid(b, 'b'); // flutter_blue_plus re-emits a's old result each time
       await settle();
     }
