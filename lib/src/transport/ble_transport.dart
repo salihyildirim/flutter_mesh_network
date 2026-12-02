@@ -175,6 +175,7 @@ class BleTransport implements MeshTransport {
   bool _advertising = false;
   bool _serving = false;
   bool _locationOff = false;
+  bool _advertiseFailed = false;
 
   final _activity = StreamController<bool>.broadcast();
   final _statusChanges = StreamController<BleStatus>.broadcast();
@@ -213,6 +214,7 @@ class BleTransport implements MeshTransport {
   BleStatus get status => BleStatus(
         discoverable: _advertising && _serving && _adapterOn,
         discovering: _scanning && _adapterOn,
+        advertiseFailed: _advertiseFailed && _adapterOn,
         locationOff: _locationOff,
       );
 
@@ -380,6 +382,8 @@ class BleTransport implements MeshTransport {
     _advertising = false;
     _serving = false;
     _locationOff = false;
+    _advertiseFailed = false;
+    _advertiseUnsupported = false;
     _urgentDiscovery = false;
     _peers.clear();
     _resultAt.clear();
@@ -892,14 +896,20 @@ class BleTransport implements MeshTransport {
       });
       if (ok != true) {
         MeshLogger.ble('Peripheral could not start');
-        _retryPeripheral();
+        _peripheralFailed();
       }
     } on MissingPluginException {
       MeshLogger.ble('BLE peripheral not available on this platform');
     } catch (e) {
       MeshLogger.error('BLE', 'Peripheral start failed (${e.runtimeType})');
-      _retryPeripheral();
+      _peripheralFailed();
     }
+  }
+
+  void _peripheralFailed() {
+    _advertiseFailed = true;
+    _reportActivity();
+    _retryPeripheral();
   }
 
   /// Advertising failed (another app holds the advertisers, an internal
@@ -982,13 +992,16 @@ class BleTransport implements MeshTransport {
         final error = args['error'];
         // 1: data too large, 5: feature unsupported — retrying cannot help.
         if (error == 1 || error == 5) _advertiseUnsupported = true;
-        _reportActivity();
         if (_advertising && _serving) {
+          _advertiseFailed = false;
           _peripheralRetry?.cancel();
           _peripheralRetry = null;
           _retryWait = _firstRetry;
+          _reportActivity();
         } else if (error != null) {
-          _retryPeripheral();
+          _peripheralFailed();
+        } else {
+          _reportActivity();
         }
     }
   }
@@ -1027,13 +1040,23 @@ class BleTransport implements MeshTransport {
 
 /// Which way BLE works on this phone right now.
 class BleStatus {
-  const BleStatus({required this.discoverable, required this.discovering, this.locationOff = false});
+  const BleStatus({
+    required this.discoverable,
+    required this.discovering,
+    this.advertiseFailed = false,
+    this.locationOff = false,
+  });
 
   /// Others can find and reach this phone (advertising, GATT service up).
+  /// False for a moment after start, until the radio confirms it.
   final bool discoverable;
 
   /// This phone can find others (scanning).
   final bool discovering;
+
+  /// Advertising (or the GATT service) failed and is being retried — as
+  /// opposed to [discoverable] still being false while it starts.
+  final bool advertiseFailed;
 
   /// Scanning failed because Location is off (Android 11 and below scan
   /// only with Location on).
@@ -1044,14 +1067,15 @@ class BleStatus {
       other is BleStatus &&
       other.discoverable == discoverable &&
       other.discovering == discovering &&
+      other.advertiseFailed == advertiseFailed &&
       other.locationOff == locationOff;
 
   @override
-  int get hashCode => Object.hash(discoverable, discovering, locationOff);
+  int get hashCode => Object.hash(discoverable, discovering, advertiseFailed, locationOff);
 
   @override
-  String toString() =>
-      'BleStatus(discoverable: $discoverable, discovering: $discovering, locationOff: $locationOff)';
+  String toString() => 'BleStatus(discoverable: $discoverable, discovering: $discovering, '
+      'advertiseFailed: $advertiseFailed, locationOff: $locationOff)';
 }
 
 class _Peer {

@@ -285,6 +285,7 @@ void main() {
     final changes = <BleStatus>[];
     t.statusChanges.listen(changes.add);
     expect(t.status.discoverable, isFalse);
+    expect(t.status.advertiseFailed, isFalse, reason: 'still starting is not a failure');
     await fromNative('onPeripheralState', {'advertising': true, 'serving': true});
     await settle();
     expect(t.status.discoverable, isTrue);
@@ -294,6 +295,7 @@ void main() {
     await settle();
     expect(t.status.discoverable, isFalse);
     expect(t.peripheralRetryPending, isTrue, reason: 'too many advertisers: try again later');
+    expect(t.status.advertiseFailed, isTrue);
   });
 
   test('advertising that the phone does not support is not retried', () async {
