@@ -152,9 +152,27 @@ anything beyond demos.
 - **Clocks.** Devices whose clocks differ by more than `maxClockSkew`
   cannot exchange messages (their frames look too old or too new).
 - **iOS in the background** drops the local name from its advertisement
-  (the tag and token travel in the name) and moves the service UUID into an
-  area only other iOS devices can see: a backgrounded iOS node is invisible
-  to Android peers. Keep the app in the foreground for mixed teams.
+  (the tag and token travel in the name) and moves the service UUID into
+  Apple's "overflow area": Android never sees it, and another iPhone sees it
+  only when scanning for the service *and* when flutter_blue_plus_darwin
+  reports overflow-area UUIDs (9.0.5 drops them; patch
+  `advertisementData[CBAdvertisementDataOverflowServiceUUIDsKey]` into the
+  service list and override the package in your app). To stay reachable, an
+  iPhone keeps links open to up to two peers it can see (Android first), and
+  Android writes back over a link an iPhone opened; a message reaches a
+  locked iPhone from Android only while such a link is up. iOS reports each
+  phone once per scan: while the app is awake the scan is renewed every
+  minute, but a suspended app keeps only its held links current. If iOS
+  terminates the suspended app, nothing restarts it. Keep the app in the
+  foreground whenever you can, and tell users when it is not (a local
+  notification).
+- **Use your own service UUID** (`MeshConfig.bleServiceUuid`,
+  `bleTxCharUuid`): the defaults are the public Nordic UART Service UUIDs,
+  so any NUS gadget nearby would be taken for a (token-less) peer.
+- **Two-way health**: `bleStatus` tells whether others can reach this phone
+  (`discoverable`) and whether it can find them (`discovering`), and why
+  not (advertising failed and retried, advertising unsupported by the phone,
+  Location off on Android 11 and below).
 - **Android in the background** needs a foreground service (type
   `connectedDevice`) to keep running: without one, Android 11+ freezes a
   cached app within seconds of the user switching away, and nothing is
@@ -162,7 +180,10 @@ anything beyond demos.
   does not start a foreground service for you; it does keep the CPU awake
   for a few seconds after each received frame (`WAKE_LOCK`), so a device
   with the screen off processes and relays it before suspending.
-- **Emulators and simulators have no BLE.** Test on physical devices.
+- **The iOS simulator has no BLE.** Recent Android emulators (37+) share a
+  virtual Bluetooth medium (netsim): two emulators can run
+  `example/integration_test/two_phones_test.dart`. Field-test on physical
+  devices before relying on it.
 - `flutter_blue_plus` (the BLE central) is free for non-profit use and
   requires a license for commercial apps; see its terms.
 

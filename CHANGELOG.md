@@ -1,9 +1,89 @@
 ## 0.2.0-beta.1
 
-**Pre-release.** The Dart side is covered by 50 unit tests and the Android
-side builds and runs, but the iOS (Swift) side has not been compiled yet and
-this release has not been field-tested between real devices. 0.2.0 follows
-once both are done; until then 0.1.3 stays the default version.
+**Pre-release.** The Dart side is covered by 94 tests (37 of them drive the
+BLE transport on the real flutter_blue_plus Dart code over a faked platform
+layer that reports an unchanged advertisement once per scan, as both native
+plugins do; each BLE fix is also checked by mutation) and the Android side
+ran on real Bluetooth stacks (two emulators exchanged messages), but the iOS
+(Swift) side is compiled only in CI and this release has not been
+field-tested between real phones. 0.2.0 follows once it is; until then 0.1.3
+stays the default version.
+
+### Android ↔ iOS
+
+- **iOS received nothing**: the method channels were held weakly and freed
+  right after registration, so every chunk written to an iPhone was dropped
+  while the write was still answered with success. Fixed (strong channels).
+- **iOS identity fits the advertisement**: Apple leaves 8 bytes for the local
+  name next to a 128-bit UUID; the old 20-character name was cut and never
+  read. Tokens are now 4 bytes, the iOS name 8 base64url characters, Android
+  service data version 4. A name counts only next to the mesh service UUID.
+- **A locked iPhone can be reached**: it advertises only in Apple's
+  "overflow area", which Android cannot see. An iPhone now keeps links open
+  to up to two peers it sees (Android first; an Android phone found later
+  takes a slot an iPhone held; a link already open is promoted; one phone is
+  never held twice under a rotated address), and Android writes back over a
+  link an iPhone opened (a GATT client on the same connection; the GATT
+  server holds such links, `holdInbound`). Open links, and centrals linked to
+  us, are delivery targets and count as presence. Android reports every LE
+  link of the phone to the GATT server (a smartwatch's too): an incoming link
+  counts, and is held, only once it writes this network's identity.
+- iOS reports a phone once per scan: while the app is awake the scan is
+  renewed every minute, so phones in range stay delivery targets.
+- **Link identity**: the first write on every link is the writer's network
+  tag and token (`Frame.identity`). It also means "start over": an iOS
+  receiver is never told that a link died mid-frame, and used to glue the
+  resend onto the remains of the first attempt.
+- iOS scans continuously and never pauses scanning around connects (a scan
+  stopped there may never restart: the app can be suspended before the timer
+  fires). An iPhone sees a backgrounded iPhone only if flutter_blue_plus_darwin
+  reports overflow-area service UUIDs (see README).
+- The MTU is read at every frame write: iOS reports it only after the
+  connection is up, so iPhone senders wrote 20-byte chunks for good.
+- No Service Changed subscription when discovering services (an iPhone may
+  refuse that CCCD write or ask to pair).
+
+### BLE reliability
+
+- Scan results are taken by flutter_blue_plus's receive timestamp: its result
+  list is re-emitted on every advertisement (and replayed on listen), which
+  kept phones that had left "present".
+- `connect()` failures (e.g. a failed MTU request) no longer leave an
+  untracked connection; links are evicted before connecting (at most four),
+  idle ones are closed; a scan is never started under a radio job.
+- Android advertises only once the GATT service is in place (no more
+  advertising a UUID with nothing behind it); advertising failures are
+  reported with their code and retried with back-off (except unsupported). A
+  peripheral the native side never reports up within 10 s counts as failed
+  and is retried.
+- Critical messages ignore back-off (tried last); a broadcast job yields the
+  radio to a higher-priority job waiting between targets, and gives up on a
+  peer that stops answering a live link sooner (10 s discovery, 5 s writes),
+  so an alarm waits for at most one target. A round with more targets than
+  links evicts links it no longer needs before ones it has yet to reach.
+- Bluetooth back on: back-offs earned while it was off are cleared; no iOS
+  hold is attempted while it is off.
+- A sighting dated in the future (clock set back) is not fresh; `stop()`
+  during a link's identity write no longer leaves the link open.
+- `MeshNetwork.bleStatus` / `onBleStatusChanged`: discoverable (others can
+  reach this phone), discovering (it can find them), advertising failed,
+  Location off (Android 11 and below scan only with Location on).
+
+### New
+
+- `MeshNode.lastSighted`: last direct radio contact (advertisement or link),
+  unlike `lastSeen`, which relayed messages also move; `MeshNode.signalAt`:
+  when `signalStrength` was last measured (a link proves contact without
+  measuring the signal). The router learns a sender's token from any
+  message, so a phone heard only through relays is recognised as soon as it
+  comes into range.
+- `startPeerTracking({nodeId})` / `stopPeerTracking()`: continuous discovery
+  with RSSI per peer about twice a second, and the RSSI of linked peers every
+  second (e.g. guiding a searcher to a teammate's phone). With `nodeId` only
+  that peer's link is measured (and, on Android, opened back to a locked
+  iPhone that holds one to us); the others are not woken every second.
+- `sendCommand(priority:, maxHops:, ttl:)`: urgent commands overtake routine
+  traffic; routine chatter can stay local and short-lived.
 
 A rewrite of the wire protocol, routing and native layers. The public
 surface (`MeshNetwork`, `MeshConfig`, `MeshMessage`, `MeshNode`) is kept;
@@ -21,7 +101,7 @@ surface (`MeshNetwork`, `MeshConfig`, `MeshMessage`, `MeshNode`) is kept;
   its lifetime is capped by its age; ids are remembered — and stored rows
   kept — for that whole window, not just until the message expires.
 - **Nothing personal on the air**: advertisements carry a 2-byte network
-  tag and a 6-byte peer token, both `HMAC(networkKey, …)` when a key is set
+  tag and a 4-byte peer token, both `HMAC(networkKey, …)` when a key is set
   (plain hashes otherwise), never the display name or user id. Other
   networks' peers are not written to. The device's Bluetooth name is no
   longer renamed to `MSH_<name>` (which leaked into car kits and pairing
