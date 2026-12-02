@@ -96,6 +96,17 @@ void main() {
 
   List<int> identityOf(String user) => Frame.identity(_tokens.identity(user));
 
+  /// Waits (real time) until [ok] holds. Ticks, RSSI reads and the settle
+  /// delay run on real timers: a slow CI machine must not turn a margin into
+  /// a failure.
+  Future<void> eventually(bool Function() ok, {String? what}) async {
+    final end = DateTime.now().add(const Duration(seconds: 10));
+    while (!ok()) {
+      if (DateTime.now().isAfter(end)) fail('timed out${what == null ? '' : ': $what'}');
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+    }
+  }
+
   test('an evacuation alarm (critical) is not held back by a back-off routine traffic earned',
       () async {
     final t = await started();
@@ -131,9 +142,9 @@ void main() {
     final starts = fbp.scanStarts.length;
     await Future<void>.delayed(const Duration(milliseconds: 150));
     expect(fbp.scanStarts.length, starts, reason: 'not before a minute has passed');
-    now = now.add(const Duration(minutes: 1, seconds: 1));
-    await Future<void>.delayed(const Duration(milliseconds: 150));
-    expect(fbp.scanStarts.length, greaterThan(starts));
+    // A tick a hair early still renews (else the renewal drifts by a whole tick).
+    now = now.add(const Duration(seconds: 60) - const Duration(milliseconds: 10));
+    await eventually(() => fbp.scanStarts.length > starts, what: 'scan renewed');
   });
 
   test('a phone that cannot advertise at all says so (retrying cannot help)', () async {
@@ -204,8 +215,7 @@ void main() {
     await Future<void>.delayed(const Duration(milliseconds: 150));
     expect(a.disconnects, 0, reason: 'used just now');
     now = now.add(const Duration(seconds: 100));
-    await Future<void>.delayed(const Duration(milliseconds: 150));
-    expect(a.disconnects, 1);
+    await eventually(() => a.disconnects == 1, what: 'idle link closed');
   });
 
   test('Android: an iPhone linked to us is held once it says who it is, and written back to', () async {
@@ -247,9 +257,8 @@ void main() {
     final iphone = phone();
     await fromNative('onBleConnected', {'deviceId': iphone.id});
     await fromNative('onBleData', {'deviceId': iphone.id, 'data': Uint8List.fromList(identityOf('i'))});
-    await Future<void>.delayed(const Duration(milliseconds: 200));
-    expect(seen.where((x) => x == _tokens.of('i')).length, greaterThan(1),
-        reason: 'a locked iPhone is seen no other way');
+    // A locked iPhone is seen no other way.
+    await eventually(() => seen.where((x) => x == _tokens.of('i')).length > 1, what: 'reported on ticks');
     await fromNative('onBleDisconnected', {'deviceId': iphone.id});
     await settle();
     final at = seen.length;
@@ -293,10 +302,9 @@ void main() {
     advertiseAndroid(gone2, 'g2');
     final good = phone();
     advertiseAndroid(good, 'ok'); // both slots are busy trying the other two
+    // A background iPhone would never hear of it again.
+    await eventually(() => good.connects == 1, what: 'the slot goes to the good peer');
     await settle();
-    await Future<void>.delayed(const Duration(milliseconds: 100));
-    await settle();
-    expect(good.connects, 1, reason: 'a background iPhone would never hear of it again');
     expect(good.writes, [identityOf('me')]);
   });
 
@@ -425,10 +433,9 @@ void main() {
     final rssi = <int?>[];
     t.sightings.where((s) => s.token == _tokens.of('a')).listen((s) => rssi.add(s.rssi));
     t.setTracking(true);
-    await Future<void>.delayed(const Duration(milliseconds: 1300));
+    await eventually(() => rssi.contains(-71), what: 'link RSSI read');
     t.setTracking(false);
     expect(a.rssiReads, greaterThan(0));
-    expect(rssi, contains(-71));
   });
 
   test('a fifth link makes room first: at most four are open at once', () async {
@@ -502,7 +509,9 @@ void main() {
     fbp.drop(a.id); // a walks away
     await holdsDone();
     now = now.add(const Duration(minutes: 2)); // c's link is idle for longer than a message link lives
-    await Future<void>.delayed(const Duration(milliseconds: 150));
+    final starts = fbp.scanStarts.length;
+    // The tick that renews the scan has closed idle links just before.
+    await eventually(() => fbp.scanStarts.length > starts, what: 'housekeeping ran');
     expect(c.connects, 1, reason: 'the open link was kept, not reopened');
     expect(c.disconnects, 0, reason: 'held links are not closed for being idle');
   });
@@ -530,9 +539,10 @@ void main() {
 
     advertiseAll();
     await settle();
-    for (var i = 0; i < 6; i++) {
-      now = now.add(const Duration(seconds: 30));
-      await Future<void>.delayed(const Duration(milliseconds: 100)); // housekeeping runs
+    for (var i = 0; i < 3; i++) {
+      now = now.add(const Duration(minutes: 1));
+      final starts = fbp.scanStarts.length;
+      await eventually(() => fbp.scanStarts.length > starts, what: 'scan renewed');
       advertiseAll(); // still in range: reported again only by a new scan
       await settle();
     }
@@ -545,8 +555,15 @@ void main() {
     final t = await started(apple: true, config: _fast);
     expect(t.status.discovering, isFalse);
     fbp.scanError = null;
-    await Future<void>.delayed(const Duration(milliseconds: 150));
-    expect(t.status.discovering, isTrue);
+    await eventually(() => t.status.discovering, what: 'scan started by a tick');
+  });
+
+  test('start() is not undone a second later by the adapter\'s first report', () async {
+    await started(); // Bluetooth already on; the peripheral is still coming up
+    // Longer than the settle delay after which "adapter on" re-establishes.
+    await Future<void>.delayed(const Duration(milliseconds: 1300));
+    expect(native.map((c) => c.method), ['start'],
+        reason: 'a stop/start here would tear down an advertiser still coming up');
   });
 
   test('Bluetooth off and on: peers that failed meanwhile are tried again at once', () async {
@@ -560,9 +577,16 @@ void main() {
     await settle();
     expect(await t.broadcast(message('2')), isEmpty);
     fbp.setAdapter(on: true);
-    await Future<void>.delayed(const Duration(milliseconds: 1200)); // the stack settles after power-on
-    await settle();
-    expect(await t.broadcast(message('3')), {_tokens.of('a')});
+    // The stack settles for a second after power-on, then the transport is
+    // re-established. Back-offs last 30 s on this clock: only clearing them
+    // lets the routine message through.
+    var got = <String>{};
+    final end = DateTime.now().add(const Duration(seconds: 10));
+    while (got.isEmpty && DateTime.now().isBefore(end)) {
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+      got = await t.broadcast(message('3'));
+    }
+    expect(got, {_tokens.of('a')});
   });
 
   test('iOS: no hold is attempted while Bluetooth is off', () async {
@@ -606,10 +630,11 @@ void main() {
     final rssi = <int?>[];
     t.sightings.where((s) => s.token == _tokens.of('i')).listen((s) => rssi.add(s.rssi));
     t.setTracking(true, token: _tokens.of('i'));
-    await Future<void>.delayed(const Duration(milliseconds: 2300)); // a read per second
+    // A read per second: the first tick opens the link back, the next reads it.
+    await eventually(() => rssi.contains(-66), what: 'tracked iPhone measured');
+    await Future<void>.delayed(const Duration(milliseconds: 1100)); // one more round
     t.setTracking(false);
     expect(tracked.connects, 1);
-    expect(rssi, contains(-66));
     expect(other.connects, 0, reason: 'only the phone being searched for is woken');
   });
 
@@ -621,9 +646,8 @@ void main() {
     await settle();
     expect(await t.broadcast(message('x')), hasLength(2)); // links to both
     t.setTracking(true, token: _tokens.of('a'));
-    await Future<void>.delayed(const Duration(milliseconds: 1300));
+    await eventually(() => a.rssiReads > 0, what: 'tracked link measured');
     t.setTracking(false);
-    expect(a.rssiReads, greaterThan(0));
     expect(b.rssiReads, 0);
   });
 
@@ -670,8 +694,7 @@ void main() {
     final silent = quick();
     await silent.start(userId: 'me', userName: 'Me'); // the native start answers, then nothing
     expect(silent.status.advertiseFailed, isFalse, reason: 'still starting');
-    await Future<void>.delayed(const Duration(milliseconds: 120));
-    expect(silent.status.advertiseFailed, isTrue);
+    await eventually(() => silent.status.advertiseFailed, what: 'deadline passed');
     expect(silent.peripheralRetryPending, isTrue);
     await silent.dispose();
     transports.remove(silent);

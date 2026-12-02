@@ -164,6 +164,7 @@ class BleTransport implements MeshTransport {
   StreamSubscription<List<ScanResult>>? _scanSubscription;
   StreamSubscription<BluetoothAdapterState>? _adapterSub;
   BluetoothAdapterState _adapterState = BluetoothAdapterState.unknown;
+  bool _adapterKnown = false;
 
   /// Discovery is wanted ([start] was called) vs. a scan actually running.
   bool _wantScan = false;
@@ -421,6 +422,7 @@ class BleTransport implements MeshTransport {
     await _adapterSub?.cancel();
     _adapterSub = null;
     _adapterState = BluetoothAdapterState.unknown;
+    _adapterKnown = false;
     _advertising = false;
     _serving = false;
     _locationOff = false;
@@ -481,20 +483,20 @@ class BleTransport implements MeshTransport {
       // (this timer runs only then) the scan is renewed now and then: phones
       // still in range are seen again and stay delivery targets. A scan that
       // failed or stopped is started again.
-      final last = _lastScanStart;
-      if (!_scanning ||
-          !FlutterBluePlus.isScanningNow ||
-          last == null ||
-          now.difference(last) >= _keepOpenRestart) {
-        _performScan();
-      }
+      if (!_scanning || !FlutterBluePlus.isScanningNow || _renewDue(now)) _performScan();
       return;
     }
-    if (_scanning && _keepScanOpen && FlutterBluePlus.isScanningNow) {
-      final last = _lastScanStart;
-      if (last != null && now.difference(last) < _keepOpenRestart) return;
-    }
+    if (_scanning && _keepScanOpen && FlutterBluePlus.isScanningNow && !_renewDue(now)) return;
     _performScan();
+  }
+
+  /// A long-running scan is renewed every [_keepOpenRestart]. A tick that
+  /// comes a hair early (timer jitter; the scan was stamped a moment after
+  /// its own tick) still counts: otherwise that tick is skipped and the
+  /// renewal drifts by a whole tick.
+  bool _renewDue(DateTime now) {
+    final last = _lastScanStart;
+    return last == null || now.difference(last) >= _keepOpenRestart - _config.bleRescanInterval ~/ 2;
   }
 
   /// Starts (or restarts) a scan, on Android no sooner than [_minScanGap]
@@ -1069,6 +1071,11 @@ class BleTransport implements MeshTransport {
   }
 
   Future<void> _onAdapterState(BluetoothAdapterState state) async {
+    // The first report is the state at start(), which is bringing scan and
+    // peripheral up right now: re-establishing them a second later would
+    // tear down what is still coming up. Only a change re-establishes.
+    final first = !_adapterKnown;
+    _adapterKnown = true;
     _adapterState = state;
     _reportActivity(); // the adapter is one of isActive's inputs
     if (state == BluetoothAdapterState.off) {
@@ -1081,7 +1088,7 @@ class BleTransport implements MeshTransport {
       MeshLogger.ble('Adapter off');
     } else if (state == BluetoothAdapterState.on) {
       final generation = _generation;
-      if (_advertising && _serving && _scanning) return;
+      if (first || (_advertising && _serving && _scanning)) return;
       // The stack rejects calls fired right after power-on.
       await Future<void>.delayed(_adapterSettleDelay);
       if (generation != _generation || _adapterState != BluetoothAdapterState.on) return;

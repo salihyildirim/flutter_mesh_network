@@ -1,6 +1,6 @@
 ## 0.2.0-beta.1
 
-**Pre-release.** The Dart side is covered by 94 tests (37 of them drive the
+**Pre-release.** The Dart side is covered by 95 tests (38 of them drive the
 BLE transport on the real flutter_blue_plus Dart code over a faked platform
 layer that reports an unchanged advertisement once per scan, as both native
 plugins do; each BLE fix is also checked by mutation) and the Android side
@@ -65,6 +65,11 @@ stays the default version.
   hold is attempted while it is off.
 - A sighting dated in the future (clock set back) is not fresh; `stop()`
   during a link's identity write no longer leaves the link open.
+- The adapter's first report (the state at `start()`) no longer tears down
+  and restarts the advertiser a second later while it is still coming up;
+  only a change of state re-establishes. A keep-open scan is renewed on the
+  tick that comes a hair early too (it used to drift by a whole tick: every
+  90 s instead of 60 s).
 - `MeshNetwork.bleStatus` / `onBleStatusChanged`: discoverable (others can
   reach this phone), discovering (it can find them), advertising failed,
   Location off (Android 11 and below scan only with Location on).
