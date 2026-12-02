@@ -1,0 +1,45 @@
+# Dart tests on Linux; the iOS (Swift) side compiled on macOS through the
+# example app, since it cannot be built anywhere else.
+name: ci
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  dart:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: 3.41.4
+          channel: stable
+          cache: true
+      - run: flutter pub get
+      - run: flutter analyze
+      - run: flutter test
+
+  ios:
+    runs-on: macos-15
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: 3.41.4
+          channel: stable
+          cache: true
+      - run: xcodebuild -version
+      - run: flutter pub get
+        working-directory: example
+      # Device build without signing: compiles every Swift file of the
+      # plugin exactly as an App Store build would.
+      - run: flutter build ios --release --no-codesign
+        working-directory: example
