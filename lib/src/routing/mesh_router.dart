@@ -337,8 +337,9 @@ class MeshRouter {
     if (!await _persist(message)) return; // seen before a restart
     if (!_running) return;
 
-    _learnRoute(message);
+    final sighted = _learnRoute(message);
     _updateSender(message, now);
+    _markSighted(sighted);
     if (message.isBroadcast || message.targetId == userId) _emit(message);
 
     // Delivered whatever the hop count; relayed only within this node's limit.
@@ -354,7 +355,11 @@ class MeshRouter {
   /// the mapping cannot be forged; learning the sender's lets its own
   /// advertisement be recognised as soon as it is in range, even if its
   /// messages so far only arrived through relays.
-  void _learnRoute(MeshMessage message) {
+  ///
+  /// Returns those of them that were already sighted by their token alone
+  /// (before any message named them), with that sighting's time.
+  Map<String, DateTime> _learnRoute(MeshMessage message) {
+    final sighted = <String, DateTime>{};
     final hop = message.lastHop;
     for (final id in {if (hop != null) hop, message.senderId}) {
       if (_tokenOwners.length >= 4096) _tokenOwners.clear();
@@ -362,7 +367,25 @@ class MeshRouter {
       _tokenOwners[token] = id;
       // A neighbour counted by token so far is the same phone: count it once.
       final seen = _neighbours.remove(token);
-      if (seen != null) _neighbours[id] = seen;
+      if (seen != null) {
+        final had = _neighbours[id];
+        _neighbours[id] = had != null && had.isAfter(seen) ? had : seen;
+        sighted[id] = seen;
+      }
+    }
+    return sighted;
+  }
+
+  /// A phone sighted by its token before its first message is the same
+  /// phone: its node gets that radio contact now, not at the next sighting
+  /// (which never comes if it has left meanwhile).
+  void _markSighted(Map<String, DateTime> sighted) {
+    for (final e in sighted.entries) {
+      final node = _nodes[e.key];
+      if (node == null || e.key == _userId) continue;
+      final last = node.lastSighted;
+      if (last != null && !e.value.isAfter(last)) continue;
+      _putNode(node.copyWith(lastSighted: e.value), previous: node);
     }
   }
 

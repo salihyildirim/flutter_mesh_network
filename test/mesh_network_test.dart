@@ -278,6 +278,20 @@ void main() {
       expect(ns[1].mesh.neighborCount, 1, reason: 'token and owner are one neighbour');
     });
 
+    test('a phone sighted before its first message counts as sighted once the message names it',
+        () async {
+      final ns = await network(['a', 'b']);
+      chain(ns);
+      ns[1].radio.sight(ns[0].radio, rssi: -50); // b sees a's token; who it is, nobody knows yet
+      await settle();
+      expect(ns[1].mesh.knownNodes['a'], isNull);
+      await ns[0].mesh.sendText('ilk');
+      await settle();
+      expect(ns[1].mesh.knownNodes['a']!.lastSighted, isNotNull,
+          reason: 'the earlier sighting was this phone (seen on two real Android stacks)');
+      expect(ns[1].mesh.neighborCount, 1);
+    });
+
     test('a sender heard only through a relay is recognised when it comes into range', () async {
       final ns = await network(['a', 'b', 'c']);
       chain(ns); // a — b — c: c hears a only through b
