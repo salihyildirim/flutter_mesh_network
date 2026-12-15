@@ -39,7 +39,8 @@ void main() {
   setUp(() {
     fbp.reset();
     native = [];
-    now = DateTime(2026, 12, 2, 12);
+    // Real time as the base: the transport decodes with the real clock, so a fixed date would age out.
+    now = DateTime.now();
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .setMockMethodCallHandler(_channel, (call) async {
       native.add(call);

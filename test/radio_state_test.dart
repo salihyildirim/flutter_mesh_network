@@ -5,6 +5,7 @@
 
 import 'dart:async';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter_blue_plus_platform_interface/flutter_blue_plus_platform_interface.dart';
 import 'package:flutter_mesh_network/flutter_mesh_network.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -30,6 +31,20 @@ final class _FakeBle extends FlutterBluePlusPlatform {
 
   @override
   Stream<BmBluetoothAdapterState> get onAdapterStateChanged => _changes.stream;
+
+  int turnOns = 0;
+
+  // Android reports the outcome on a stream that stays open.
+  final _turnOn = StreamController<BmTurnOnResponse>.broadcast();
+
+  @override
+  Stream<BmTurnOnResponse> get onTurnOnResponse => _turnOn.stream;
+
+  @override
+  Future<bool> turnOn(BmTurnOnRequest request) async {
+    turnOns++;
+    return false;
+  }
 }
 
 void main() {
@@ -68,5 +83,21 @@ void main() {
   test('no Bluetooth stack: reports unavailable and ends', () async {
     FlutterBluePlusPlatform.instance = _FakeBle(supported: false);
     expect(await MeshNetwork.radioState.toList(), [RadioState.unavailable]);
+  });
+
+  test('requestBluetoothOn asks only on Android (iOS cannot; a request there leaves an orphaned wait)',
+      () async {
+    final ble = _FakeBle();
+    FlutterBluePlusPlatform.instance = ble;
+    debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
+    try {
+      await MeshNetwork.requestBluetoothOn();
+      expect(ble.turnOns, 0);
+      debugDefaultTargetPlatformOverride = TargetPlatform.android;
+      await MeshNetwork.requestBluetoothOn();
+      expect(ble.turnOns, 1);
+    } finally {
+      debugDefaultTargetPlatformOverride = null;
+    }
   });
 }

@@ -199,6 +199,10 @@ class MeshNetwork {
   /// Asks the OS to turn Bluetooth on (consent dialog on Android; no-op on
   /// iOS). The outcome arrives through [bluetoothState].
   static Future<void> requestBluetoothOn() async {
+    // Only Android can turn the adapter on. Elsewhere flutter_blue_plus'
+    // turnOn() fails after it has started waiting for the answer, and that
+    // orphaned wait later surfaces as an uncaught "Bad state: No element".
+    if (defaultTargetPlatform != TargetPlatform.android) return;
     try {
       if (!await FlutterBluePlus.isSupported) return;
       await FlutterBluePlus.turnOn();
