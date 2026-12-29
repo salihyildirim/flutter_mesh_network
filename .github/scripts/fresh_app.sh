@@ -95,16 +95,10 @@ flutter analyze --no-fatal-infos
 flutter test
 
 if [ "$platform" = android ]; then
-  # Maven Central now and then answers 429 to a runner that fetches anew.
-  log="$app/build.log"
-  for attempt in 1 2 3; do
-    if flutter build apk --debug 2>&1 | tee "$log"; then break; fi
-    [ "$attempt" = 3 ] && exit 1
-    sleep 60
-  done
+  bash "$repo/.github/scripts/build_apk.sh"
   # No warning may name this plugin: about the Kotlin Gradle plugin, the
   # SDK to compile against, or anything else.
-  if grep -n 'flutter_mesh_network' "$log" | grep -v 'flutter_mesh_network_example'; then
+  if grep -n 'flutter_mesh_network' build.log | grep -v 'flutter_mesh_network_example'; then
     echo 'The build output mentions the plugin (see above).' >&2
     exit 1
   fi

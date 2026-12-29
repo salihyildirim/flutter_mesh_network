@@ -84,15 +84,9 @@ jobs:
       - run: flutter --version
       - run: flutter pub get
         working-directory: example
-      # Maven Central now and then answers 429 to a runner that fetches anew.
       - name: Build the example
         working-directory: example
-        run: |
-          for attempt in 1 2 3; do
-            flutter build apk --debug && break
-            [ "$attempt" = 3 ] && exit 1
-            sleep 60
-          done
+        run: bash "$GITHUB_WORKSPACE/.github/scripts/build_apk.sh"
 
   # A new app on every stable Flutter line since the oldest supported one:
   # it installs, compiles the samples, passes the sample tests and builds
