@@ -7,11 +7,12 @@ but the shortest user names, the iOS build was broken under CocoaPods and
 traffic was unencrypted. **0.2.0 does not talk to 0.1.x; update every
 device.** See "Migrating from 0.1.x" in the README.
 
-**Tested:** 130+ unit tests (the Bluetooth transport runs on the real
+**Tested in CI:** 130+ unit tests (the Bluetooth transport runs on the real
 flutter_blue_plus Dart code over a simulated platform, and each fix was
-checked by breaking it on purpose), two Android emulators exchanging
-messages over Android's Bluetooth stack, the iOS side built in CI and run in
-the simulator. **Not yet field-tested on physical phones.** The optional
+checked by breaking it on purpose), the example starting the mesh on Android
+14 and Android 11 emulators and on an iOS simulator, two Android emulators
+exchanging a message and its answer over Android's Bluetooth stack, an iOS
+device build. **Not yet field-tested on physical phones.** The optional
 `nearby` transport has never run on hardware.
 
 ### Breaking

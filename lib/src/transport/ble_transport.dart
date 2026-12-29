@@ -447,7 +447,7 @@ class BleTransport implements MeshTransport {
     await _scanFlight;
     if (!_wantScan) return; // not running: no scan of ours to stop
     try {
-      await FlutterBluePlus.stopScan();
+      await _stopScan();
     } catch (e) {
       MeshLogger.error('BLE', 'Could not pause scan (${e.runtimeType})');
     }
@@ -516,7 +516,7 @@ class BleTransport implements MeshTransport {
     _reportActivity();
     if (_scanHolds == 0) {
       try {
-        await FlutterBluePlus.stopScan();
+        await _stopScan();
       } catch (_) {}
     }
     await _closeAllLinks();
@@ -620,6 +620,14 @@ class BleTransport implements MeshTransport {
     });
   }
 
+  /// Stops the scan that is running, if any. flutter_blue_plus answers a
+  /// stop without a scan with a log line, which would repeat with every
+  /// scan window and every radio job in the app's console. A scan of ours
+  /// still on its way up is caught by [_scanOnce] when it lands.
+  static Future<void> _stopScan() async {
+    if (FlutterBluePlus.isScanningNow) await FlutterBluePlus.stopScan();
+  }
+
   bool _scanStarting = false;
   bool _scanAgain = false;
   Future<bool>? _scanFlight;
@@ -631,7 +639,7 @@ class BleTransport implements MeshTransport {
     final generation = _generation;
     _lastScanStart = _now();
     try {
-      await FlutterBluePlus.stopScan();
+      await _stopScan();
       await _scanSubscription?.cancel();
       _scanSubscription = null;
       if (generation != _generation) return false;
@@ -666,14 +674,13 @@ class BleTransport implements MeshTransport {
         continuousUpdates: _deviceScan || _tracking,
       );
       if (generation != _generation) {
-        await FlutterBluePlus.stopScan();
+        await _stopScan();
         return false;
       }
       _locationOff = false;
       _scanning = true;
       if (_radioBusy > 0 && !_apple) {
-        await FlutterBluePlus
-            .stopScan(); // the job re-arms discovery when it ends
+        await _stopScan(); // the job re-arms discovery when it ends
       }
     } catch (e) {
       // Android 11 and below scan only with Location turned on.
@@ -770,7 +777,7 @@ class BleTransport implements MeshTransport {
     // While the app holds the scanner, a scan that runs is the app's own.
     if (_scanHolds == 0) {
       try {
-        await FlutterBluePlus.stopScan();
+        await _stopScan();
       } catch (e) {
         MeshLogger.error('BLE', 'Could not pause scan (${e.runtimeType})');
       }

@@ -777,6 +777,29 @@ void main() {
   });
 
   test(
+      'flutter_blue_plus is not asked to stop a scan that is not running (it logs each time)',
+      () async {
+    final complaints = <String>[];
+    final sub = FlutterBluePlusPlatform.logs
+        .where((line) => line.contains('already stopped'))
+        .listen(complaints.add);
+    addTearDown(sub.cancel);
+
+    // The first scan window, a radio job in and after it, and the end.
+    final t = await started();
+    final peer = phone();
+    advertiseAndroid(peer, 'peer');
+    await settle();
+    await t.broadcast(message('one'));
+    await t.broadcast(message('two'));
+    await t.stop();
+    await settle();
+
+    expect(peer.writes, isNotEmpty, reason: 'the radio jobs did run');
+    expect(complaints, isEmpty);
+  });
+
+  test(
       'a UUID Android could not advertise is refused when the transport is created',
       () {
     for (final bad in [

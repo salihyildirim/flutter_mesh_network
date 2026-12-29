@@ -32,10 +32,12 @@ the network is gone.
 
 ## Status of 0.2.0
 
-- **Verified:** 130+ automated tests, including the Bluetooth transport
-  running on the real `flutter_blue_plus` Dart code over a simulated
-  platform; two Android emulators exchanging messages over Android's
-  Bluetooth stack; the iOS side built in CI and run in the simulator.
+- **Verified in CI on every change:** 130+ automated tests, including the
+  Bluetooth transport running on the real `flutter_blue_plus` Dart code
+  over a simulated platform; the example starting the mesh on Android 14
+  and Android 11 emulators and on an iOS simulator; two Android emulators
+  exchanging a message and its answer over Android's Bluetooth stack; an
+  iOS device build.
 - **Not verified yet:** physical phones. Range, behaviour in the pocket and
   the Android ↔ iPhone radio path have not been field-tested. The optional
   `nearby` transport has never run on hardware.
