@@ -404,12 +404,17 @@ that teach Claude Code, Cursor, Copilot, Gemini and other assistants how to
 set it up, use it and test with it. In your app:
 
 ```console
-dart run skills@ get
+dart run skills@ get --package flutter_mesh_network --all
 ```
 
-That command needs a recent Dart SDK. On an older one, copy the folders in
-this package's `skills/` directory into your assistant's skills folder (for
-Claude Code: `.claude/skills/`).
+It installs the three skills where the assistant in your project looks for
+them (`--agent claude`, `cursor`, `copilot`, … chooses one). On a Dart SDK
+that does not know the `skills@` form yet:
+
+```console
+dart pub global activate skills
+dart pub global run skills get --package flutter_mesh_network --all
+```
 
 ## Custom transports
 
