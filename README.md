@@ -96,11 +96,13 @@ names the entry and the file to add it to, on the first run.
 import 'package:flutter_mesh_network/flutter_mesh_network.dart';
 
 // Once, for the life of the app: a service or singleton, never a widget.
-final mesh = MeshNetwork(
-  config: MeshConfig(networkKey: teamKey), // 32 random bytes shared by the team
-);
+late final MeshNetwork mesh;
 
-Future<void> startMesh() async {
+Future<void> startMesh({
+  required List<int> teamKey, // 32 random bytes shared by the team
+  required String installId, // random, generated once per install
+}) async {
+  mesh = MeshNetwork(config: MeshConfig(networkKey: teamKey));
   mesh.onMessage.listen((m) {
     if (m.senderId == mesh.userId) return; // your own messages are reported too
     print('${m.senderName}: ${m.payload}');
@@ -109,7 +111,7 @@ Future<void> startMesh() async {
   // Android asks the user here; explain why before you call it.
   if (!await MeshNetwork.requestPermissions()) return;
 
-  await mesh.start(userId: myInstallId, userName: 'Ada');
+  await mesh.start(userId: installId, userName: 'Ada');
   await mesh.sendText('At the north entrance');
 }
 ```
@@ -264,23 +266,27 @@ final sensor = await mesh.withBleScanPaused(() => findMySensor());
 unit test, on the real routing, queueing and encryption:
 
 ```dart
-import 'package:flutter_mesh_network/flutter_mesh_network.dart';
 import 'package:flutter_mesh_network/testing.dart';
 import 'package:flutter_test/flutter_test.dart';
 
-test('a message reaches a phone that is two hops away', () async {
-  final sim = MeshSimulator();
-  final ada = sim.device(), bob = sim.device(), cem = sim.device();
-  await ada.start(userId: 'ada', userName: 'Ada');
-  await bob.start(userId: 'bob', userName: 'Bob');
-  await cem.start(userId: 'cem', userName: 'Cem');
-  sim.connect(ada, bob); // in range of each other
-  sim.connect(bob, cem); // ada and cem are not
+void main() {
+  test('a message reaches a phone that is two hops away', () async {
+    final sim = MeshSimulator();
+    final ada = sim.device(), bob = sim.device(), cem = sim.device();
+    for (final phone in [ada, bob, cem]) {
+      addTearDown(phone.dispose);
+    }
+    await ada.start(userId: 'ada', userName: 'Ada');
+    await bob.start(userId: 'bob', userName: 'Bob');
+    await cem.start(userId: 'cem', userName: 'Cem');
+    sim.connect(ada, bob); // in range of each other
+    sim.connect(bob, cem); // ada and cem are not
 
-  final heard = cem.onMessage.first;
-  await ada.sendText('hello');
-  expect((await heard).payload, 'hello');
-});
+    final heard = cem.onMessage.first;
+    await ada.sendText('hello');
+    expect((await heard).payload, 'hello');
+  });
+}
 ```
 
 `sim.disconnect` takes phones out of range and `sim.setRadio(device, on:

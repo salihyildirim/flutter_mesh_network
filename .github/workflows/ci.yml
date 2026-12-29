@@ -1,6 +1,10 @@
 # Dart tests and packaging checks on Linux; the Android (Kotlin) and iOS
-# (Swift) sides compiled through the example app and run on an Android
-# emulator and an iOS simulator.
+# (Swift) sides compiled through the example app and run on Android
+# emulators and iOS simulators; and a brand-new app that follows the README.
+#
+# Two toolchains throughout: the Flutter the example is locked to, and the
+# newest stable ("any"), which is what a new app is created with and what
+# pub.dev scores with.
 name: ci
 
 on:
@@ -14,15 +18,23 @@ concurrency:
 
 jobs:
   dart:
+    name: dart (Flutter ${{ matrix.flutter }})
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        flutter: ['3.41.4', any]
     steps:
       - uses: actions/checkout@v7
       - uses: subosito/flutter-action@v2
         with:
-          flutter-version: 3.41.4
+          flutter-version: ${{ matrix.flutter }}
           channel: stable
           cache: true
+      - run: flutter --version
+      # The package's own lockfile is not checked in: the newest Flutter
+      # resolves the newest dependencies, as a new app would.
       - run: flutter pub get
       # pub.dev scores formatting; keep it from drifting.
       - run: dart format --output=none --set-exit-if-changed lib test example/lib example/integration_test example/test
@@ -33,10 +45,39 @@ jobs:
       # The skills shipped for AI coding assistants follow the Agent Skills
       # specification and the package-prefix naming rule.
       - run: dart run skills_lint --skills-directory skills/ --published-skill-name --check-relative-paths
-      # What pub.dev would reject or warn about.
+      # What pub.dev would reject or warn about. (On the newest Flutter the
+      # example's lockfile is re-resolved, which pub reports as a change.)
       - run: flutter pub publish --dry-run
+        if: matrix.flutter != 'any'
+
+  # A brand-new app that follows the README: the complete code samples of
+  # the README and the skills compile in it, the sample tests pass and the
+  # Android build succeeds. On the oldest Flutter the package claims to
+  # support and on the newest.
+  fresh-app:
+    name: fresh app (Flutter ${{ matrix.flutter }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        flutter: ['3.24.5', '3.27.4', '3.29.3', '3.32.8', '3.35.7', '3.38.10', any]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: ${{ matrix.flutter }}
+          channel: stable
+          cache: true
+      - run: flutter --version
+      - run: bash .github/scripts/fresh_app.sh android
 
   android:
+    name: android (API ${{ matrix.api }}, Flutter ${{ matrix.flutter }})
     runs-on: ubuntu-latest
     timeout-minutes: 45
     strategy:
@@ -47,9 +88,15 @@ jobs:
           # emulator's virtual Bluetooth controller.
           - api: 34
             ble: true
+            flutter: '3.41.4'
           # Android 11: the legacy permissions. The image has no Bluetooth.
           - api: 30
             ble: false
+            flutter: '3.41.4'
+          # The newest of everything: Android 16, Flutter and dependencies.
+          - api: 36
+            ble: true
+            flutter: any
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-java@v6
@@ -60,14 +107,20 @@ jobs:
           cache: gradle
       - uses: subosito/flutter-action@v2
         with:
-          flutter-version: 3.41.4
+          flutter-version: ${{ matrix.flutter }}
           channel: stable
           cache: true
-      - run: flutter pub get
+      - run: flutter pub ${{ matrix.flutter == 'any' && 'upgrade' || 'get' }}
         working-directory: example
       # Compiles the plugin's Kotlin and merges its manifest into an app.
-      - run: flutter build apk --debug
+      - name: Build the example
         working-directory: example
+        run: |
+          for attempt in 1 2 3; do
+            flutter build apk --debug && break
+            [ "$attempt" = 3 ] && exit 1
+            sleep 60
+          done
       - name: Let the emulator use KVM
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
@@ -92,10 +145,15 @@ jobs:
   # Two emulators on one host share a virtual Bluetooth medium: a message
   # and its answer between two real Android Bluetooth stacks.
   android-pair:
+    name: android-pair (Flutter ${{ matrix.flutter }})
     # After the single-device run: it has filled the Gradle cache by then.
     needs: android
     runs-on: ubuntu-latest
     timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        flutter: ['3.41.4', any]
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-java@v6
@@ -106,13 +164,19 @@ jobs:
           cache: gradle
       - uses: subosito/flutter-action@v2
         with:
-          flutter-version: 3.41.4
+          flutter-version: ${{ matrix.flutter }}
           channel: stable
           cache: true
-      - run: flutter pub get
+      - run: flutter pub ${{ matrix.flutter == 'any' && 'upgrade' || 'get' }}
         working-directory: example
-      - run: flutter build apk --debug
+      - name: Build the example
         working-directory: example
+        run: |
+          for attempt in 1 2 3; do
+            flutter build apk --debug && break
+            [ "$attempt" = 3 ] && exit 1
+            sleep 60
+          done
       - name: Let the emulators use KVM
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
@@ -129,17 +193,28 @@ jobs:
           script: bash ../.github/scripts/two_emulators.sh 34
 
   ios:
-    runs-on: macos-15
-    timeout-minutes: 45
+    name: ios (${{ matrix.os }}, Flutter ${{ matrix.flutter }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-15
+            flutter: '3.41.4'
+          # The newest Xcode with the newest Flutter.
+          - os: macos-26
+            flutter: any
     steps:
       - uses: actions/checkout@v7
       - uses: subosito/flutter-action@v2
         with:
-          flutter-version: 3.41.4
+          flutter-version: ${{ matrix.flutter }}
           channel: stable
           cache: true
       - run: xcodebuild -version
-      - run: flutter pub get
+      - run: flutter --version
+      - run: flutter pub ${{ matrix.flutter == 'any' && 'upgrade' || 'get' }}
         working-directory: example
       # Device build without signing: compiles every Swift file of the
       # plugin exactly as an App Store build would.
@@ -157,3 +232,7 @@ jobs:
           echo "SIM=$UDID" >> "$GITHUB_ENV"
       - run: flutter test integration_test/platform_smoke_test.dart -d "$SIM"
         working-directory: example
+      # A brand-new app that follows the README, through CocoaPods and as a
+      # Swift package: both are how apps take plugins in.
+      - run: bash .github/scripts/fresh_app.sh ios cocoapods
+      - run: bash .github/scripts/fresh_app.sh ios swiftpm
