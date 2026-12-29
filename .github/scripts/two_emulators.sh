@@ -5,13 +5,19 @@
 # writes and the answer coming back.
 #
 # Expects to run in the app's folder (the example, or the one fresh_app.sh
-# makes of it), with emulator-5554 already up and the debug
-# APK built. Starts the second emulator itself.
+# makes of it), with emulator-5554 already up. Builds the app and starts the
+# second emulator itself.
 set -euo pipefail
 
 API="${1:-34}"
 APP=com.fluttermeshnetwork.flutter_mesh_network_example
 APK=build/app/outputs/flutter-apk/app-debug.apk
+
+# Built in the step that runs the tests. An APK from an earlier step can be
+# signed with another debug key than the test builds are (seen with Android
+# Gradle Plugin 9): installing the test build then removes the app, and with
+# it the permissions granted below.
+flutter build apk --debug
 
 echo "::group::Second emulator"
 echo no | avdmanager create avd --force -n phone-b \

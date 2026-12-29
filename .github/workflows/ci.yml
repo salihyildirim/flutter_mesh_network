@@ -90,13 +90,18 @@ jobs:
   # runs the sample tests and builds for Android without a warning that
   # names the plugin.
   fresh-app:
-    name: fresh app (Flutter ${{ matrix.flutter }})
+    name: fresh app (Flutter ${{ matrix.flutter }}${{ matrix.variant && format(', {0}', matrix.variant) || '' }})
     runs-on: ubuntu-latest
     timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
         flutter: ['3.24.5', '3.27.4', '3.29.3', '3.32.8', '3.35.7', '3.38.10']
+        include:
+          # The Android Gradle Plugin compiling the plugin's Kotlin itself:
+          # off in a new app today, the only way in a future Flutter.
+          - flutter: any
+            variant: builtin-kotlin
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-java@v6
@@ -109,7 +114,7 @@ jobs:
           channel: stable
           cache: true
       - run: flutter --version
-      - run: bash .github/scripts/fresh_app.sh android
+      - run: bash .github/scripts/fresh_app.sh android ${{ matrix.variant }}
 
   android:
     name: android (API ${{ matrix.api }}, Flutter ${{ matrix.flutter }})
@@ -146,6 +151,7 @@ jobs:
       - run: flutter --version
       # Compiles the plugin's Kotlin and merges its manifest into the app.
       - run: bash .github/scripts/fresh_app.sh android
+      - run: ls -la --time-style=full-iso ~/.android ~/.config/.android ~/.config/.android/avd || true
       - name: Let the emulator use KVM
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
@@ -162,9 +168,14 @@ jobs:
           emulator-options: -no-snapshot-save -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
           working-directory: ${{ runner.temp }}/mesh_fresh_android
           # install -g grants the runtime permissions; the test build then
-          # replaces the app and keeps them.
+          # replaces the app and keeps them, as long as both are signed with
+          # the same debug key. An APK from the step above can carry another
+          # (seen with Android Gradle Plugin 9), hence the build here.
           script: |
+            ls -la --time-style=full-iso ~/.android ~/.config/.android ~/.config/.android/avd || true
+            flutter build apk --debug
             adb install -g build/app/outputs/flutter-apk/app-debug.apk
+            ls -la --time-style=full-iso ~/.android ~/.config/.android ~/.config/.android/avd || true
             flutter test integration_test/platform_smoke_test.dart -d emulator-5554 --dart-define=EXPECT_BLE=${{ matrix.ble }}
 
   # Two emulators on one host share a virtual Bluetooth medium: a message
@@ -250,3 +261,17 @@ jobs:
         working-directory: example
       # As a Swift package: the other way apps take plugins in.
       - run: bash .github/scripts/fresh_app.sh ios swiftpm
+      # What the newest Flutter gives a new app, README steps applied and
+      # built once: example/android and example/ios are refreshed from this.
+      - name: Collect the platform folders
+        if: matrix.flutter == 'any'
+        working-directory: ${{ runner.temp }}/mesh_fresh_ios_swiftpm
+        run: |
+          git init -q .
+          git add android ios
+          git ls-files -z android ios | tar --null -czf "$RUNNER_TEMP/platform-folders.tgz" -T -
+      - uses: actions/upload-artifact@v7
+        if: matrix.flutter == 'any'
+        with:
+          name: platform-folders
+          path: ${{ runner.temp }}/platform-folders.tgz
