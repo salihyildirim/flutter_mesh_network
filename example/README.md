@@ -28,6 +28,17 @@ then "sent".
 The demo key in `lib/main.dart` is public: a real app generates its own
 32-byte key and shares it out of band (for example as a QR code).
 
+## One device: the platform smoke test
+
+`integration_test/platform_smoke_test.dart` starts the mesh on whatever the
+device is (an emulator or a simulator will do), keeps a message and stops,
+and checks that a transport the app is not set up for is refused by name.
+CI runs it on Android 14 and Android 11 emulators and on an iOS simulator.
+
+```console
+flutter test integration_test/platform_smoke_test.dart -d DEVICE
+```
+
 ## Two Android emulators
 
 Recent Android emulators share a virtual Bluetooth medium, so two of them
