@@ -57,6 +57,13 @@ jobs:
       # example's lockfile is re-resolved, which pub reports as a change.)
       - run: flutter pub publish --dry-run
         if: matrix.flutter != 'any'
+      # The score pub.dev will give, computed as pub.dev does: with the
+      # newest SDK. Anything short of full points fails.
+      - name: pub.dev score
+        if: matrix.flutter == 'any'
+        run: |
+          dart pub global activate pana
+          dart pub global run pana --exit-code-threshold 0 .
 
   # The checked-in example as it is. Its platform folders are those of the
   # newest Flutter (see the ios job for where they come from).

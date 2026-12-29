@@ -34,12 +34,12 @@ the network is gone.
 
 - **Verified in CI on every change:** 130+ automated tests, including the
   Bluetooth transport running on the real `flutter_blue_plus` Dart code
-  over a simulated platform; a brand-new app with this package building on
-  every stable Flutter from 3.27 to the newest, for iOS with CocoaPods and
-  with Swift Package Manager; the mesh starting on Android 16, 14 and 11
-  emulators, in debug and in release builds, and on iOS simulators; two
-  Android emulators exchanging a message and its answer over Android's
-  Bluetooth stack.
+  over a simulated platform; a brand-new app with this package building
+  for Android on every stable Flutter from 3.27 to the newest, and for iOS
+  on the oldest, a recent and the newest one, with CocoaPods and with Swift
+  Package Manager; the mesh starting on Android 16, 14 and 11 emulators, in
+  debug and in release builds, and on iOS simulators; two Android emulators
+  exchanging a message and its answer over Android's Bluetooth stack.
 - **Not verified yet:** physical phones. Range, behaviour in the pocket and
   the Android ↔ iPhone radio path have not been field-tested. The optional
   `nearby` transport has never run on hardware.
@@ -88,7 +88,10 @@ Add to `ios/Runner/Info.plist`:
 </array>
 ```
 
-iOS 13 or later. CocoaPods and Swift Package Manager both work.
+iOS 13 or later; CocoaPods and Swift Package Manager both work. On Flutter
+3.32 and older an app targets iOS 12 unless you changed it: raise *Minimum
+Deployments* of the Runner target to 13.0 in Xcode (and `platform :ios` in
+`ios/Podfile`, if that line is active), or `pod install` fails.
 
 **The setup is checked for you.** If a required entry is missing,
 `start()` and `requestPermissions()` throw a `StateError` whose message
@@ -399,6 +402,7 @@ end, no two in a row).
 | `StateError` naming `NSBluetoothAlwaysUsageDescription`           | Missing in `Info.plist`                              | Add it (see Install)                                                   |
 | `StateError`: `AndroidManifest.xml does not declare ...`          | A permission is missing for this Android version     | Add the line the message names                                         |
 | Build fails: `minSdkVersion ... cannot be smaller than version 26`| The app's minimum SDK is lower                       | `minSdk = 26`                                                          |
+| `pod install`: `requires a higher minimum iOS deployment version` | The app targets iOS 12                               | Raise the deployment target to 13.0 (see Install)                      |
 | `StateError`: `Only one MeshNetwork may exist at a time`          | Created twice, for example in a widget               | Create it once; `dispose()` before making another                      |
 | `start()` returns but nothing happens                             | Bluetooth off or permission refused                  | Check `activeTransports`, `radioState`; call `requestPermissions()`    |
 | Phones do not find each other                                     | Different key or UUIDs; clocks over an hour apart; Location off on Android 11 and below; the iPhone app is in the background | Check each; see Limits      |

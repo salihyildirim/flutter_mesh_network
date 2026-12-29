@@ -74,7 +74,11 @@ if [ "$variant" = builtin-kotlin ]; then
   grep -q '^android\.builtInKotlin=true$' android/gradle.properties
 fi
 
-# README, iOS: the two Info.plist entries.
+# README, iOS: an app that still targets iOS 12 (Flutter 3.32 and older)
+# raises its deployment target; then the two Info.plist entries.
+sed -i.bak 's/IPHONEOS_DEPLOYMENT_TARGET = 12\.0;/IPHONEOS_DEPLOYMENT_TARGET = 13.0;/' \
+  ios/Runner.xcodeproj/project.pbxproj
+rm ios/Runner.xcodeproj/project.pbxproj.bak
 python3 - ios/Runner/Info.plist <<'PY'
 import plistlib, sys
 with open(sys.argv[1], "rb") as f:

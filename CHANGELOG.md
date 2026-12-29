@@ -10,11 +10,11 @@ device.** See "Migrating from 0.1.x" in the README.
 **Tested in CI:** 130+ unit tests (the Bluetooth transport runs on the real
 flutter_blue_plus Dart code over a simulated platform, and each fix was
 checked by breaking it on purpose); a brand-new app with the package
-building on every stable Flutter from 3.27 to the newest, for iOS with
-CocoaPods and with Swift Package Manager; the mesh starting on Android 16,
-14 and 11 emulators, in debug and in release builds, and on iOS simulators;
-two Android emulators exchanging a message and its answer over Android's
-Bluetooth stack. **Not yet field-tested on physical phones.** The optional
+building for Android on every stable Flutter from 3.27 to the newest, and
+for iOS on the oldest, a recent and the newest one, with CocoaPods and with
+Swift Package Manager; the mesh starting on Android 16, 14 and 11 emulators,
+in debug and in release builds, and on iOS simulators; two Android emulators
+exchanging a message and its answer over Android's Bluetooth stack. **Not yet field-tested on physical phones.** The optional
 `nearby` transport has never run on hardware.
 
 ### Breaking
@@ -44,7 +44,8 @@ Bluetooth stack. **Not yet field-tested on physical phones.** The optional
 - Android: minimum SDK 26. The plugin declares the Bluetooth permissions
   itself; the app adds `ACCESS_FINE_LOCATION` for Android 11 and below.
 - Requires Flutter 3.27 (Dart 3.6) or later: the oldest on which the
-  package and its dependencies build.
+  package and its dependencies build. iOS 13 or later, as before; an app
+  that still targets iOS 12 has to raise its deployment target.
 - Requires flutter_blue_plus 2.3.4 or later. `cryptography` is new, `uuid`
   is no longer used.
 - The local database is upgraded in place: messages are kept, the node

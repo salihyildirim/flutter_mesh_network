@@ -27,7 +27,13 @@ into range. There is no server and no pairing.
   `BLUETOOTH` or `BLUETOOTH_ADMIN`: the plugin declares them.
 * iOS: add `NSBluetoothAlwaysUsageDescription` to `ios/Runner/Info.plist`,
   and `UIBackgroundModes` with `bluetooth-central` and
-  `bluetooth-peripheral`. The deployment target must be iOS 13 or later.
+  `bluetooth-peripheral`.
+* iOS: the deployment target must be 13.0 or later. On Flutter 3.32 and
+  older an app targets 12.0 by default, and `pod install` then fails with
+  "requires a higher minimum iOS deployment version". Set every
+  `IPHONEOS_DEPLOYMENT_TARGET` in `ios/Runner.xcodeproj/project.pbxproj` to
+  `13.0`, and `platform :ios` in `ios/Podfile` if that line is not
+  commented out.
 * Do not add `permission_handler` for Bluetooth. Call the static
   `MeshNetwork.requestPermissions()` before `start()`.
 * A `StateError` from `start()` or `requestPermissions()` means the platform
