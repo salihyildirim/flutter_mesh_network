@@ -487,6 +487,20 @@ void main() {
       expect(ns[0].mesh.isAccepted('no-such-id'), isFalse);
     });
 
+    test('a sender sees its own message before the news that it was accepted',
+        () async {
+      // The chat recipe adds the bubble on onMessage and ticks it on
+      // onMessageAccepted: the tick must never come first.
+      final ns = await network(['a', 'b']);
+      chain(ns);
+      final order = <String>[];
+      ns[0].mesh.onMessage.listen((m) => order.add('message ${m.id}'));
+      ns[0].mesh.onMessageAccepted.listen((m) => order.add('accepted ${m.id}'));
+      final sent = await ns[0].mesh.sendText('selam');
+      await settle();
+      expect(order, ['message ${sent.id}', 'accepted ${sent.id}']);
+    });
+
     test(
         'with nobody in range it waits, and is reported when a peer turns up — once',
         () async {
