@@ -75,7 +75,8 @@ class MemoryMeshStore implements MeshStore {
   }
 
   @override
-  Future<List<MeshMessage>> getLiveMessages(DateTime now, {int limit = 200}) async {
+  Future<List<MeshMessage>> getLiveMessages(DateTime now,
+      {int limit = 200}) async {
     final list = _messages.values.where((m) => !m.isExpiredAt(now)).toList()
       ..sort((a, b) {
         final p = b.priority.index.compareTo(a.priority.index);

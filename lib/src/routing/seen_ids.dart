@@ -41,7 +41,8 @@ class SeenIds {
     _until.removeWhere((_, u) => u <= t);
     if (_until.length < capacity) return;
     // Still full: drop the ids that would be forgotten soonest.
-    final soonest = _until.entries.toList()..sort((a, b) => a.value.compareTo(b.value));
+    final soonest = _until.entries.toList()
+      ..sort((a, b) => a.value.compareTo(b.value));
     for (final e in soonest.take(capacity ~/ 10 + 1)) {
       _until.remove(e.key);
     }

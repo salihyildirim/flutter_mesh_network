@@ -14,7 +14,8 @@ import 'package:flutter_blue_plus_platform_interface/flutter_blue_plus_platform_
 
 /// A phone the fake radio can see and connect to.
 class FakeDevice {
-  FakeDevice(this.id, {this.mtu = 247, this.rssi = -60, this.reachable = true, this.service});
+  FakeDevice(this.id,
+      {this.mtu = 247, this.rssi = -60, this.reachable = true, this.service});
 
   final String id;
   int mtu;
@@ -88,7 +89,8 @@ final class FakeFbp extends FlutterBluePlusPlatform {
     _adapterOn = on;
     // As flutter_blue_plus_darwin does: the new state first, then every
     // link is reported down.
-    _adapter.add(BmBluetoothAdapterState(adapterState: on ? BmAdapterStateEnum.on : BmAdapterStateEnum.off));
+    _adapter.add(BmBluetoothAdapterState(
+        adapterState: on ? BmAdapterStateEnum.on : BmAdapterStateEnum.off));
     if (!on) {
       scanning = false;
       for (final id in devices.keys) {
@@ -106,7 +108,9 @@ final class FakeFbp extends FlutterBluePlusPlatform {
     int? rssi,
   }) {
     if (!scanning) return;
-    if (!_continuous && !_reported.add('$id $services $serviceData $name')) return;
+    if (!_continuous && !_reported.add('$id $services $serviceData $name')) {
+      return;
+    }
     _scan.add(BmScanResponse(
       advertisements: [
         BmScanAdvertisement(
@@ -142,8 +146,11 @@ final class FakeFbp extends FlutterBluePlusPlatform {
   Future<bool> isSupported(BmIsSupportedRequest request) async => true;
 
   @override
-  Future<BmBluetoothAdapterState> getAdapterState(BmBluetoothAdapterStateRequest request) async =>
-      BmBluetoothAdapterState(adapterState: _adapterOn ? BmAdapterStateEnum.on : BmAdapterStateEnum.off);
+  Future<BmBluetoothAdapterState> getAdapterState(
+          BmBluetoothAdapterStateRequest request) async =>
+      BmBluetoothAdapterState(
+          adapterState:
+              _adapterOn ? BmAdapterStateEnum.on : BmAdapterStateEnum.off);
 
   @override
   Stream<BmBluetoothAdapterState> get onAdapterStateChanged => _adapter.stream;
@@ -212,7 +219,8 @@ final class FakeFbp extends FlutterBluePlusPlatform {
   }
 
   @override
-  Stream<BmConnectionStateResponse> get onConnectionStateChanged => _conn.stream;
+  Stream<BmConnectionStateResponse> get onConnectionStateChanged =>
+      _conn.stream;
 
   @override
   Stream<BmMtuChangedResponse> get onMtuChanged => _mtu.stream;
@@ -223,7 +231,10 @@ final class FakeFbp extends FlutterBluePlusPlatform {
     final s = d?.service;
     // As on iOS: the negotiated MTU is known only some time after the
     // connection is up (here: once services are discovered), never at connect.
-    if (d != null) scheduleMicrotask(() => _mtu.add(BmMtuChangedResponse(remoteId: request.remoteId, mtu: d.mtu)));
+    if (d != null) {
+      scheduleMicrotask(() => _mtu
+          .add(BmMtuChangedResponse(remoteId: request.remoteId, mtu: d.mtu)));
+    }
     scheduleMicrotask(() => _services.add(BmDiscoverServicesResult(
           remoteId: request.remoteId,
           services: [

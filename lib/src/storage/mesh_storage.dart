@@ -60,7 +60,8 @@ class SqliteMeshStore implements MeshStore {
         visitedNodes  TEXT NOT NULL DEFAULT '[]'
       )
     ''');
-    await db.execute('CREATE INDEX idx_messages_created ON messages(createdAt)');
+    await db
+        .execute('CREATE INDEX idx_messages_created ON messages(createdAt)');
     await db.execute('CREATE INDEX idx_messages_type ON messages(type)');
   }
 
@@ -127,7 +128,8 @@ class SqliteMeshStore implements MeshStore {
   }
 
   @override
-  Future<List<MeshMessage>> getLiveMessages(DateTime now, {int limit = 200}) async {
+  Future<List<MeshMessage>> getLiveMessages(DateTime now,
+      {int limit = 200}) async {
     final db = await _database;
     final rows = await db.query(
       'messages',

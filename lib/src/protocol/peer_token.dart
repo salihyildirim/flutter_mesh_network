@@ -100,9 +100,10 @@ class PeerTokens {
   }
 
   /// Splits a 6-byte identity into network tag and token (hex).
-  static ({String net, String token})? fromIdentity(List<int> bytes) => bytes.length == 2 + length
-      ? (net: _hex(bytes.sublist(0, 2)), token: _hex(bytes.sublist(2)))
-      : null;
+  static ({String net, String token})? fromIdentity(List<int> bytes) =>
+      bytes.length == 2 + length
+          ? (net: _hex(bytes.sublist(0, 2)), token: _hex(bytes.sublist(2)))
+          : null;
 
   static final _base64Url = RegExp(r'^[A-Za-z0-9_-]+$');
 
@@ -111,7 +112,8 @@ class PeerTokens {
     final data = utf8.encode('flutter_mesh_network/$label');
     return key == null
         ? _sha.hashSync(data).bytes
-        : _hmac.calculateMacSync(data, secretKeyData: key, nonce: const []).bytes;
+        : _hmac
+            .calculateMacSync(data, secretKeyData: key, nonce: const []).bytes;
   }
 
   static List<int> _deriveNetTag(List<int>? key) {

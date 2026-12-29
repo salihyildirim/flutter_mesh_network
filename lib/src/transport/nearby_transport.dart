@@ -28,7 +28,8 @@ class NearbyTransport implements MeshTransport {
   /// declaration in Info.plist), or `null` when nothing is known to be wrong.
   static Future<String?> setupProblem(String serviceName) async {
     try {
-      return await _channel.invokeMethod<String>('setupProblem', {'serviceName': serviceName});
+      return await _channel
+          .invokeMethod<String>('setupProblem', {'serviceName': serviceName});
     } catch (_) {
       // No native side to ask (tests, desktop): nothing known to be wrong.
       return null;
@@ -112,7 +113,8 @@ class NearbyTransport implements MeshTransport {
   }
 
   @override
-  Future<Set<String>> broadcast(MeshMessage message, {Set<String> delivered = const {}}) async {
+  Future<Set<String>> broadcast(MeshMessage message,
+      {Set<String> delivered = const {}}) async {
     if (!isActive) return const {};
     try {
       final peers = await _channel.invokeMethod<List<dynamic>>('getPeers');
@@ -124,8 +126,8 @@ class NearbyTransport implements MeshTransport {
         if (peer is! Map) continue;
         final id = peer['id'];
         if (id is! String || skip.contains(id)) continue;
-        final ok = await _channel.invokeMethod<bool>(
-            'sendMessage', {'peerId': id, 'data': data});
+        final ok = await _channel
+            .invokeMethod<bool>('sendMessage', {'peerId': id, 'data': data});
         if (ok == true) accepted.add(id);
       }
       return accepted;

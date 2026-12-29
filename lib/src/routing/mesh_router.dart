@@ -188,7 +188,8 @@ class MeshRouter {
       MeshLogger.error('Router', 'Could not restore state (${e.runtimeType})');
     }
     _armRetryTimer();
-    _cleanupTimer = Timer.periodic(const Duration(minutes: 30), (_) => _cleanup());
+    _cleanupTimer =
+        Timer.periodic(const Duration(minutes: 30), (_) => _cleanup());
     _updateUrgency();
     MeshLogger.mesh('Router started (${_transports.length} transports, '
         '${_queue.length} live messages)');
@@ -349,7 +350,10 @@ class MeshRouter {
     final now = _now();
     // Remembered until no copy could be accepted anyway, so a captured
     // frame cannot be replayed into a node that merely forgot it.
-    if (!_seen.add(message.id, message.createdAt.add(_config.maxAge), now: now)) return;
+    if (!_seen.add(message.id, message.createdAt.add(_config.maxAge),
+        now: now)) {
+      return;
+    }
     if (message.isExpiredAt(now)) return;
     if (message.senderId == userId || message.hasVisited(userId)) return;
 
@@ -413,7 +417,9 @@ class MeshRouter {
     final status = _statusAfter(message, previous);
     // A relayed copy says nothing about the sender's presence now: date it
     // by its creation (the sender's clock) rather than by its arrival.
-    final heard = message.hopCount == 0 || message.createdAt.isAfter(now) ? now : message.createdAt;
+    final heard = message.hopCount == 0 || message.createdAt.isAfter(now)
+        ? now
+        : message.createdAt;
     final node = MeshNode(
       id: message.senderId,
       name: message.senderName,
@@ -421,7 +427,9 @@ class MeshRouter {
       latitude: message.latitude ?? previous?.latitude,
       longitude: message.longitude ?? previous?.longitude,
       connectionType: previous?.connectionType,
-      lastSeen: previous != null && previous.lastSeen.isAfter(heard) ? previous.lastSeen : heard,
+      lastSeen: previous != null && previous.lastSeen.isAfter(heard)
+          ? previous.lastSeen
+          : heard,
       signalStrength: previous?.signalStrength ?? 0,
       lastSighted: previous?.lastSighted,
       signalAt: previous?.signalAt,
@@ -430,8 +438,12 @@ class MeshRouter {
   }
 
   NodeStatus _statusAfter(MeshMessage message, MeshNode? previous) {
-    final sticky = previous?.status == NodeStatus.sos ? NodeStatus.sos : NodeStatus.active;
-    if (message.type != MessageType.sos && message.type != MessageType.sosCancel) return sticky;
+    final sticky =
+        previous?.status == NodeStatus.sos ? NodeStatus.sos : NodeStatus.active;
+    if (message.type != MessageType.sos &&
+        message.type != MessageType.sosCancel) {
+      return sticky;
+    }
     final at = message.createdAt.millisecondsSinceEpoch;
     final newest = _sosClock[message.senderId];
     if (newest != null && at < newest) return sticky; // older than what we know
@@ -449,7 +461,9 @@ class MeshRouter {
     final key = owner ?? sighting.token;
     if (key != null) {
       if (_neighbours.length >= 1024) _neighbours.clear();
-      if (owner != null && sighting.token != null) _neighbours.remove(sighting.token);
+      if (owner != null && sighting.token != null) {
+        _neighbours.remove(sighting.token);
+      }
       _neighbours[key] = now;
     }
     if (owner != null && owner != _userId) {
@@ -485,7 +499,9 @@ class MeshRouter {
         previous.latitude != node.latitude ||
         previous.longitude != node.longitude;
     final last = _persistedAt[node.id];
-    if (!changed && last != null && node.lastSeen.difference(last) < _persistGap) {
+    if (!changed &&
+        last != null &&
+        node.lastSeen.difference(last) < _persistGap) {
       return;
     }
     _persistedAt[node.id] = node.lastSeen;
@@ -511,7 +527,11 @@ class MeshRouter {
   /// identified peer has it. After the message is queued: a listener asking
   /// [isAccepted] gets the same answer.
   void _announce(_Pending pending) {
-    if (pending.announced || !pending.reached || pending.message.senderId != _userId) return;
+    if (pending.announced ||
+        !pending.reached ||
+        pending.message.senderId != _userId) {
+      return;
+    }
     pending.announced = true;
     if (!_acceptedStream.isClosed) _acceptedStream.add(pending.message);
   }
@@ -528,14 +548,16 @@ class MeshRouter {
       running: running,
     )) {
       // Every running transport of the type: custom ones may share a type.
-      for (final transport in _transports.where((t) => t.type == type && t.isActive).toList()) {
+      for (final transport
+          in _transports.where((t) => t.type == type && t.isActive).toList()) {
         // One transport failing must not stop the others: an SOS gets every
         // road it can.
         try {
-          pending.delivered.addAll(
-              await transport.broadcast(pending.message, delivered: pending.delivered));
+          pending.delivered.addAll(await transport.broadcast(pending.message,
+              delivered: pending.delivered));
         } catch (e) {
-          MeshLogger.error('Router', 'Broadcast failed on ${type.name} (${e.runtimeType})');
+          MeshLogger.error(
+              'Router', 'Broadcast failed on ${type.name} (${e.runtimeType})');
         }
       }
     }
@@ -543,7 +565,8 @@ class MeshRouter {
 
   /// Returns the entry that stands for the message from now on.
   _Pending _enqueue(_Pending pending) {
-    final existing = _queue.where((p) => p.message.id == pending.message.id).firstOrNull;
+    final existing =
+        _queue.where((p) => p.message.id == pending.message.id).firstOrNull;
     if (existing != null) {
       existing.delivered.addAll(pending.delivered);
       return existing;
@@ -575,7 +598,8 @@ class MeshRouter {
   void _flushSoon(DateTime now) {
     if (_queue.isEmpty || _flushTimer != null) return;
     final last = _lastFlush;
-    final wait = last == null ? Duration.zero : _flushGap - now.difference(last);
+    final wait =
+        last == null ? Duration.zero : _flushGap - now.difference(last);
     if (wait <= Duration.zero) {
       _flushNow(now);
     } else {
@@ -632,7 +656,8 @@ class MeshRouter {
     // Background chatter (low priority) waits for the next ordinary scan
     // window: it must not keep the radio open and drain the battery.
     final urgent = _running &&
-        _queue.any((p) => !p.reached && p.message.priority != MessagePriority.low);
+        _queue.any(
+            (p) => !p.reached && p.message.priority != MessagePriority.low);
     for (final t in _transports) {
       t.setUrgentDiscovery(urgent);
     }
@@ -679,7 +704,13 @@ class MeshRouter {
   static int _utf8Length(String s) {
     var n = 0;
     for (final r in s.runes) {
-      n += r < 0x80 ? 1 : r < 0x800 ? 2 : r < 0x10000 ? 3 : 4;
+      n += r < 0x80
+          ? 1
+          : r < 0x800
+              ? 2
+              : r < 0x10000
+                  ? 3
+                  : 4;
     }
     return n;
   }

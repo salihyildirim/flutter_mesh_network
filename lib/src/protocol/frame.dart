@@ -93,7 +93,9 @@ class FrameReader {
   List<Uint8List> add(List<int> chunk, {DateTime? now}) {
     final at = now ?? DateTime.now();
     final last = _lastChunkAt;
-    if (_buffer.isNotEmpty && last != null && at.difference(last) > staleAfter) {
+    if (_buffer.isNotEmpty &&
+        last != null &&
+        at.difference(last) > staleAfter) {
       _buffer = Uint8List(0);
     }
     _lastChunkAt = at;

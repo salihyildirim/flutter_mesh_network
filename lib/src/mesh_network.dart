@@ -43,7 +43,8 @@ class MeshNetwork {
   /// [StateError] when another, undisposed instance exists.
   factory MeshNetwork({MeshConfig config = const MeshConfig()}) {
     if (_live != null) {
-      throw StateError('Only one MeshNetwork may exist at a time; dispose the other first');
+      throw StateError(
+          'Only one MeshNetwork may exist at a time; dispose the other first');
     }
     MeshLogger.enabled = config.enableLogging;
     final codec = MeshCodec(config);
@@ -51,11 +52,14 @@ class MeshNetwork {
     final mesh = MeshNetwork._(
       config,
       [
-        if (config.transports.contains(TransportType.ble)) BleTransport(config, codec, tokens),
+        if (config.transports.contains(TransportType.ble))
+          BleTransport(config, codec, tokens),
         if (config.transports.contains(TransportType.nearby))
           NearbyTransport(config, codec),
       ],
-      config.persistData ? SqliteMeshStore(config.databaseName) : MemoryMeshStore(),
+      config.persistData
+          ? SqliteMeshStore(config.databaseName)
+          : MemoryMeshStore(),
       tokens,
       codec.isSealed,
     );
@@ -77,12 +81,18 @@ class MeshNetwork {
     DateTime Function()? clock,
   }) =>
       MeshNetwork._(config, transports, store ?? MemoryMeshStore(),
-          PeerTokens(config.networkKey), MeshCodec(config).isSealed, clock: clock);
+          PeerTokens(config.networkKey), MeshCodec(config).isSealed,
+          clock: clock);
 
-  MeshNetwork._(this.config, this._transports, this._store, this._tokens, this.isSealed,
+  MeshNetwork._(
+      this.config, this._transports, this._store, this._tokens, this.isSealed,
       {DateTime Function()? clock})
       : _router = MeshRouter(
-            config: config, transports: _transports, store: _store, tokens: _tokens, clock: clock);
+            config: config,
+            transports: _transports,
+            store: _store,
+            tokens: _tokens,
+            clock: clock);
 
   static MeshNetwork? _live;
 
@@ -139,7 +149,8 @@ class MeshNetwork {
   BleStatus? get bleStatus => _ble?.status;
 
   /// Emits [bleStatus] each time it changes.
-  Stream<BleStatus> get onBleStatusChanged => _ble?.statusChanges ?? const Stream.empty();
+  Stream<BleStatus> get onBleStatusChanged =>
+      _ble?.statusChanges ?? const Stream.empty();
 
   /// Emits [activeTransports] each time it changes. Bluetooth coming back
   /// on is not the moment the mesh works again — advertising and discovery
@@ -222,7 +233,8 @@ class MeshNetwork {
       if (!await FlutterBluePlus.isSupported) return;
       await FlutterBluePlus.turnOn();
     } catch (e) {
-      MeshLogger.error('BLE', 'Bluetooth enable request failed (${e.runtimeType})');
+      MeshLogger.error(
+          'BLE', 'Bluetooth enable request failed (${e.runtimeType})');
     }
   }
 
@@ -243,10 +255,14 @@ class MeshNetwork {
       // Where there is no Bluetooth stack, flutter_blue_plus fails outside
       // the stream it returns; support is checked first so nothing escapes.
       .asyncExpand((supported) => supported
-          ? FlutterBluePlus.adapterState.map(_radioOf).where((s) => s != null).cast<RadioState>()
+          ? FlutterBluePlus.adapterState
+              .map(_radioOf)
+              .where((s) => s != null)
+              .cast<RadioState>()
           : Stream.value(RadioState.unavailable))
       .transform(StreamTransformer<RadioState, RadioState>.fromHandlers(
-        handleError: (error, stackTrace, sink) => sink.add(RadioState.unavailable),
+        handleError: (error, stackTrace, sink) =>
+            sink.add(RadioState.unavailable),
       ))
       .distinct();
 
@@ -320,8 +336,8 @@ class MeshNetwork {
   /// a phone seen only through its BLE link (a locked iPhone) is then
   /// measured over that link, the others are left alone. Costs battery:
   /// call [stopPeerTracking] when done.
-  void startPeerTracking({String? nodeId}) =>
-      _ble?.setTracking(true, token: nodeId == null ? null : _tokens.of(nodeId));
+  void startPeerTracking({String? nodeId}) => _ble?.setTracking(true,
+      token: nodeId == null ? null : _tokens.of(nodeId));
 
   /// Returns to duty-cycled discovery.
   void stopPeerTracking() => _ble?.setTracking(false);
@@ -376,14 +392,17 @@ class MeshNetwork {
   /// Calls are serialised with [stop]: overlapping calls cannot leave the
   /// radios half-started.
   Future<void> start({required String userId, required String userName}) {
-    if (userId.isEmpty) throw ArgumentError.value(userId, 'userId', 'Must not be empty');
+    if (userId.isEmpty) {
+      throw ArgumentError.value(userId, 'userId', 'Must not be empty');
+    }
     return _serial(() async {
       _checkNotDisposed();
       if (_running) return;
       for (final t in _transports) {
         final problem = switch (t) {
           BleTransport() => await BleTransport.setupProblem(),
-          NearbyTransport() => await NearbyTransport.setupProblem(config.serviceName),
+          NearbyTransport() =>
+            await NearbyTransport.setupProblem(config.serviceName),
           _ => null,
         };
         if (problem != null) throw StateError(problem);
@@ -395,7 +414,8 @@ class MeshNetwork {
             started.add(t.type);
           }
         } catch (e) {
-          MeshLogger.error('Mesh', 'Transport ${t.type.name} failed to start (${e.runtimeType})');
+          MeshLogger.error('Mesh',
+              'Transport ${t.type.name} failed to start (${e.runtimeType})');
         }
       }
       try {
@@ -422,7 +442,8 @@ class MeshNetwork {
         await _router.stop();
         for (final t in _transports) {
           await t.stop().catchError((Object e) {
-            MeshLogger.error('Mesh', 'Transport ${t.type.name} failed to stop (${e.runtimeType})');
+            MeshLogger.error('Mesh',
+                'Transport ${t.type.name} failed to stop (${e.runtimeType})');
           });
         }
         MeshLogger.mesh('Stopped');
@@ -501,16 +522,20 @@ class MeshNetwork {
     int? maxHops,
     Duration? ttl,
   }) {
-    if (maxHops != null && maxHops < 1) throw ArgumentError.value(maxHops, 'maxHops', 'Must be at least 1');
-    if (ttl != null && ttl <= Duration.zero) throw ArgumentError.value(ttl, 'ttl', 'Must be positive');
+    if (maxHops != null && maxHops < 1) {
+      throw ArgumentError.value(maxHops, 'maxHops', 'Must be at least 1');
+    }
+    if (ttl != null && ttl <= Duration.zero) {
+      throw ArgumentError.value(ttl, 'ttl', 'Must be positive');
+    }
     return _router.send(
-        type: MessageType.command,
-        priority: priority,
-        payload: payload,
-        ttl: ttl == null || ttl > config.commandTtl ? config.commandTtl : ttl,
-        targetId: targetId,
-        maxHops: maxHops,
-      );
+      type: MessageType.command,
+      priority: priority,
+      payload: payload,
+      ttl: ttl == null || ttl > config.commandTtl ? config.commandTtl : ttl,
+      targetId: targetId,
+      maxHops: maxHops,
+    );
   }
 
   /// Broadcasts the user's position as a beacon (three hops).
@@ -550,7 +575,8 @@ class MeshNetwork {
 
   /// Stored messages, newest first (text and SOS unless [types] is given).
   /// Empty when [MeshConfig.persistData] is off and the app restarted.
-  Future<List<MeshMessage>> getMessages({int limit = 100, List<MessageType>? types}) =>
+  Future<List<MeshMessage>> getMessages(
+          {int limit = 100, List<MessageType>? types}) =>
       _store.getMessages(limit: limit, types: types);
 
   /// Stored nodes.

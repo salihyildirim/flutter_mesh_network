@@ -73,8 +73,8 @@ abstract class MeshTransport {
   /// transport. Start a key with `?` for a peer the transport could not
   /// identify as a member of this network: the message then still counts as
   /// waiting for its first peer (`MeshNetwork.pendingCount`, `isAccepted`).
-  Future<Set<String>> broadcast(MeshMessage message, {Set<String> delivered = const {}});
-
+  Future<Set<String>> broadcast(MeshMessage message,
+      {Set<String> delivered = const {}});
 
   /// Signals that undelivered messages are waiting. Transports that
   /// duty-cycle discovery hunt for peers harder while this holds: a radio

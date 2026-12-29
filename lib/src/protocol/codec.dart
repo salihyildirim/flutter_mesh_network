@@ -24,14 +24,16 @@ class MeshCodec {
   MeshCodec(MeshConfig config)
       : _key = config.networkKey == null
             ? null
-            : SecretKeyData(List<int>.unmodifiable(_checkKey(config.networkKey!))),
+            : SecretKeyData(
+                List<int>.unmodifiable(_checkKey(config.networkKey!))),
         _maxTtl = config.maxTtl,
         _maxClockSkew = config.maxClockSkew,
         _maxPayloadBytes = config.maxPayloadBytes;
 
   static List<int> _checkKey(List<int> key) {
     if (key.length != 32) {
-      throw ArgumentError.value(key.length, 'networkKey', 'Must be exactly 32 bytes');
+      throw ArgumentError.value(
+          key.length, 'networkKey', 'Must be exactly 32 bytes');
     }
     return key;
   }
@@ -61,7 +63,8 @@ class MeshCodec {
     final key = _key;
     if (key == null) return Frame.wrap([_plain, ...json]);
     final box = _gcm.encryptSync(json, secretKeyData: key, aad: _aad);
-    return Frame.wrap([_sealed, ...box.nonce, ...box.cipherText, ...box.mac.bytes]);
+    return Frame.wrap(
+        [_sealed, ...box.nonce, ...box.cipherText, ...box.mac.bytes]);
   }
 
   /// Decodes a frame body received from a peer, or returns `null` when it
@@ -76,8 +79,7 @@ class MeshCodec {
         if (body[0] != _plain) return null;
         json = Uint8List.sublistView(Uint8List.fromList(body), 1);
       } else {
-        if (body[0] != _sealed ||
-            body.length < 1 + _nonceLength + _macLength) {
+        if (body[0] != _sealed || body.length < 1 + _nonceLength + _macLength) {
           return null;
         }
         final bytes = Uint8List.fromList(body);

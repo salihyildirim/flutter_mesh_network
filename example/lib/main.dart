@@ -37,8 +37,12 @@ class _ExampleAppState extends State<ExampleApp> {
   void initState() {
     super.initState();
     _subs
-      ..add(_mesh.onMessage.listen((m) => setState(() => _messages.insert(0, m))))
-      ..add(_mesh.onMessageAccepted.listen((m) => setState(() => _sent.add(m.id))))
+      ..add(
+        _mesh.onMessage.listen((m) => setState(() => _messages.insert(0, m))),
+      )
+      ..add(
+        _mesh.onMessageAccepted.listen((m) => setState(() => _sent.add(m.id))),
+      )
       ..add(_mesh.onNodeChanged.listen((_) => setState(() {})))
       ..add(MeshNetwork.bluetoothState.listen((_) => setState(() {})));
   }
@@ -52,9 +56,14 @@ class _ExampleAppState extends State<ExampleApp> {
           _snack('Bluetooth permission denied.');
           return;
         }
-        await _mesh.start(userId: _userId, userName: 'Demo ${_userId.substring(1, 5)}');
+        await _mesh.start(
+          userId: _userId,
+          userName: 'Demo ${_userId.substring(1, 5)}',
+        );
         if (_mesh.activeTransports.isEmpty) {
-          _snack('Mesh is running but no radio is up: turn Bluetooth on and grant permissions.');
+          _snack(
+            'Mesh is running but no radio is up: turn Bluetooth on and grant permissions.',
+          );
         }
       }
       setState(() => _running = _mesh.isRunning);
@@ -65,8 +74,12 @@ class _ExampleAppState extends State<ExampleApp> {
 
   Future<void> _send() async {
     try {
-      await _mesh.sendText('Hello from $_userId at ${TimeOfDay.now().format(context)}');
-      _snack('Sent · ${_mesh.neighborCount} in range, ${_mesh.pendingCount} waiting');
+      await _mesh.sendText(
+        'Hello from $_userId at ${TimeOfDay.now().format(context)}',
+      );
+      _snack(
+        'Sent · ${_mesh.neighborCount} in range, ${_mesh.pendingCount} waiting',
+      );
     } catch (e) {
       _snack('Send failed: $e');
     }
@@ -94,9 +107,11 @@ class _ExampleAppState extends State<ExampleApp> {
       home: Builder(
         builder: (context) => Scaffold(
           appBar: AppBar(
-            title: Text(_running
-                ? 'Mesh · ${_mesh.neighborCount} in range · ${_mesh.onlineNodeCount} known'
-                : 'Mesh offline'),
+            title: Text(
+              _running
+                  ? 'Mesh · ${_mesh.neighborCount} in range · ${_mesh.onlineNodeCount} known'
+                  : 'Mesh offline',
+            ),
             actions: [
               IconButton(
                 icon: Icon(_running ? Icons.stop : Icons.play_arrow),
@@ -113,18 +128,27 @@ class _ExampleAppState extends State<ExampleApp> {
                     final mine = m.senderId == _mesh.userId;
                     return ListTile(
                       leading: Icon(
-                        m.type == MessageType.sos ? Icons.warning : Icons.message,
+                        m.type == MessageType.sos
+                            ? Icons.warning
+                            : Icons.message,
                         color: m.type == MessageType.sos ? Colors.red : null,
                       ),
                       title: Text(m.payload),
-                      subtitle: Text(mine
-                          ? (_sent.contains(m.id) ? 'me · sent' : 'me · waiting for a phone in range')
-                          : '${m.senderName} · ${m.hopCount} hops'),
+                      subtitle: Text(
+                        mine
+                            ? (_sent.contains(m.id)
+                                  ? 'me · sent'
+                                  : 'me · waiting for a phone in range')
+                            : '${m.senderName} · ${m.hopCount} hops',
+                      ),
                     );
                   },
                 ),
           floatingActionButton: _running
-              ? FloatingActionButton(onPressed: _send, child: const Icon(Icons.send))
+              ? FloatingActionButton(
+                  onPressed: _send,
+                  child: const Icon(Icons.send),
+                )
               : null,
         ),
       ),

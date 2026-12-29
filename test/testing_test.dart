@@ -13,7 +13,8 @@ void main() {
   late MeshSimulator sim;
   final devices = <MeshNetwork>[];
 
-  Future<MeshNetwork> device(String id, {MeshConfig config = const MeshConfig()}) async {
+  Future<MeshNetwork> device(String id,
+      {MeshConfig config = const MeshConfig()}) async {
     final mesh = sim.device(config: config);
     devices.add(mesh);
     await mesh.start(userId: id, userName: id.toUpperCase());
@@ -55,7 +56,9 @@ void main() {
     expect(atAda.single.payload, 'hi');
   });
 
-  test('a message sent with nobody in range arrives when a device comes into range', () async {
+  test(
+      'a message sent with nobody in range arrives when a device comes into range',
+      () async {
     final ada = await device('ada'), bob = await device('bob');
     final atBob = inbox(bob);
     final sent = await ada.sendText('anyone?');
@@ -68,8 +71,12 @@ void main() {
     expect(ada.pendingCount, 0);
   });
 
-  test('devices out of range of each other are reached through the one between them', () async {
-    final ada = await device('ada'), bob = await device('bob'), cem = await device('cem');
+  test(
+      'devices out of range of each other are reached through the one between them',
+      () async {
+    final ada = await device('ada'),
+        bob = await device('bob'),
+        cem = await device('cem');
     final atCem = inbox(cem);
     sim.connect(ada, bob);
     sim.connect(bob, cem);
@@ -79,8 +86,12 @@ void main() {
     expect(atCem.single.hopCount, 1);
   });
 
-  test('a message addressed to one device is relayed by the others but shown only to it', () async {
-    final ada = await device('ada'), bob = await device('bob'), cem = await device('cem');
+  test(
+      'a message addressed to one device is relayed by the others but shown only to it',
+      () async {
+    final ada = await device('ada'),
+        bob = await device('bob'),
+        cem = await device('cem');
     final atBob = inbox(bob), atCem = inbox(cem);
     sim.connect(ada, bob);
     sim.connect(bob, cem);
@@ -90,7 +101,8 @@ void main() {
     expect(atBob, isEmpty);
   });
 
-  test('devices with different network keys neither hear nor count each other', () async {
+  test('devices with different network keys neither hear nor count each other',
+      () async {
     final ada = await device('ada', config: MeshConfig(networkKey: _key(1)));
     final eve = await device('eve', config: MeshConfig(networkKey: _key(2)));
     final open = await device('open');
@@ -101,10 +113,12 @@ void main() {
     await settle();
     expect(atEve, isEmpty);
     expect(atOpen, isEmpty);
-    expect(ada.isAccepted(sent.id), isFalse, reason: 'nobody of this network took it');
+    expect(ada.isAccepted(sent.id), isFalse,
+        reason: 'nobody of this network took it');
   });
 
-  test('a device started after it came into range is found when it starts', () async {
+  test('a device started after it came into range is found when it starts',
+      () async {
     final ada = await device('ada');
     final late = sim.device();
     devices.add(late);
@@ -118,7 +132,8 @@ void main() {
     expect(atLate.single.payload, 'early');
   });
 
-  test('radio off: nothing is active, sent or received; back on, the waiting message goes out',
+  test(
+      'radio off: nothing is active, sent or received; back on, the waiting message goes out',
       () async {
     final ada = await device('ada'), bob = await device('bob');
     final atBob = inbox(bob);
@@ -139,8 +154,11 @@ void main() {
     expect(atBob.single.payload, 'queued');
   });
 
-  test('disconnect takes devices out of range; a stopped device hears nothing', () async {
-    final ada = await device('ada'), bob = await device('bob'), cem = await device('cem');
+  test('disconnect takes devices out of range; a stopped device hears nothing',
+      () async {
+    final ada = await device('ada'),
+        bob = await device('bob'),
+        cem = await device('cem');
     final atBob = inbox(bob), atCem = inbox(cem);
     sim.connect(ada, bob);
     sim.connect(ada, cem);

@@ -14,7 +14,8 @@ class RadioQueue {
 
   /// Whether a job of higher priority than [priority] is waiting: a long
   /// running job can yield the radio between its steps.
-  bool hasWaitingAbove(int priority) => _pending.any((j) => j.priority > priority);
+  bool hasWaitingAbove(int priority) =>
+      _pending.any((j) => j.priority > priority);
 
   /// Runs [job] once the radio is free; higher [priority] goes first.
   /// Completes with whatever [job] returns or throws.

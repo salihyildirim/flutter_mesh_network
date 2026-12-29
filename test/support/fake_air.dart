@@ -85,7 +85,8 @@ class FakeRadio implements MeshTransport {
   }
 
   @override
-  Future<Set<String>> broadcast(MeshMessage message, {Set<String> delivered = const {}}) async {
+  Future<Set<String>> broadcast(MeshMessage message,
+      {Set<String> delivered = const {}}) async {
     broadcasts++;
     final peers = air.neighbours(this).toList();
     final g = gate;
@@ -93,12 +94,18 @@ class FakeRadio implements MeshTransport {
     final accepted = <String>{};
     for (final peer in peers) {
       final id = peer.userId;
-      if (!peer.active || id == null || message.hasVisited(id) || delivered.contains(id)) continue;
+      if (!peer.active ||
+          id == null ||
+          message.hasVisited(id) ||
+          delivered.contains(id)) {
+        continue;
+      }
       final frame = codec.encode(message, now: clock());
       frames.add(frame);
       accepted.add(id);
       // Delivered asynchronously, as a radio would.
-      scheduleMicrotask(() => peer.hear(Uint8List.sublistView(frame, Frame.headerLength)));
+      scheduleMicrotask(
+          () => peer.hear(Uint8List.sublistView(frame, Frame.headerLength)));
     }
     return accepted;
   }
@@ -115,7 +122,6 @@ class FakeRadio implements MeshTransport {
         token: tokens.of(other.userId!),
         rssi: rssi,
       ));
-
 
   @override
   void setUrgentDiscovery(bool urgent) => this.urgent = urgent;
@@ -135,9 +141,11 @@ class FakeRadio implements MeshTransport {
 /// One simulated device: a [MeshNetwork] on a [FakeRadio]. [clock] is the
 /// device's clock (e.g. a phone whose clock is hours off).
 class Node {
-  Node(this.air, this.id, {MeshConfig config = const MeshConfig(), DateTime Function()? clock})
+  Node(this.air, this.id,
+      {MeshConfig config = const MeshConfig(), DateTime Function()? clock})
       : radio = FakeRadio(air, config, clock: clock) {
-    mesh = MeshNetwork.custom(config: config, transports: [radio], clock: clock);
+    mesh =
+        MeshNetwork.custom(config: config, transports: [radio], clock: clock);
     mesh.onMessage.listen((m) {
       if (m.senderId != id) received.add(m);
     });

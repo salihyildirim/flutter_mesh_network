@@ -23,6 +23,8 @@ jobs:
           channel: stable
           cache: true
       - run: flutter pub get
+      # pub.dev scores formatting; keep it from drifting.
+      - run: dart format --output=none --set-exit-if-changed lib test example/lib example/integration_test example/test
       - run: flutter analyze
       - run: flutter test
       - run: flutter analyze

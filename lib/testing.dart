@@ -49,7 +49,9 @@ class MeshSimulator {
   /// other at once if both are running, and otherwise when they start.
   void connect(MeshNetwork a, MeshNetwork b) {
     final ra = _radioOf(a), rb = _radioOf(b);
-    if (identical(ra, rb)) throw ArgumentError('A device cannot be connected to itself');
+    if (identical(ra, rb)) {
+      throw ArgumentError('A device cannot be connected to itself');
+    }
     ra.inRange.add(rb);
     rb.inRange.add(ra);
     ra.sight(rb);
@@ -68,7 +70,8 @@ class MeshSimulator {
   /// would: while off, [MeshNetwork.activeTransports] is empty and nothing
   /// is sent or received; what it sends meanwhile goes out when the radio
   /// is back.
-  void setRadio(MeshNetwork device, {required bool on}) => _radioOf(device).powered = on;
+  void setRadio(MeshNetwork device, {required bool on}) =>
+      _radioOf(device).powered = on;
 
   _SimulatedRadio _radioOf(MeshNetwork mesh) =>
       _radios[mesh] ?? (throw ArgumentError('Not a device of this simulator'));
@@ -111,7 +114,9 @@ class _SimulatedRadio implements MeshTransport {
   /// Discovers [other], if both radios are up.
   void sight(_SimulatedRadio other) {
     final id = other._userId;
-    if (!isActive || !other.isActive || id == null || _sightings.isClosed) return;
+    if (!isActive || !other.isActive || id == null || _sightings.isClosed) {
+      return;
+    }
     _sightings.add(PeerSighting(transport: TransportType.ble, userId: id));
   }
 
@@ -144,7 +149,8 @@ class _SimulatedRadio implements MeshTransport {
   }
 
   @override
-  Future<Set<String>> broadcast(MeshMessage message, {Set<String> delivered = const {}}) async {
+  Future<Set<String>> broadcast(MeshMessage message,
+      {Set<String> delivered = const {}}) async {
     final accepted = <String>{};
     if (!isActive) return accepted;
     Uint8List? body;
@@ -152,7 +158,8 @@ class _SimulatedRadio implements MeshTransport {
       final id = peer._userId;
       if (!peer.isActive || id == null || !_sameNetwork(peer)) continue;
       if (message.hasVisited(id) || delivered.contains(id)) continue;
-      body ??= Uint8List.sublistView(_codec.encode(message), Frame.headerLength);
+      body ??=
+          Uint8List.sublistView(_codec.encode(message), Frame.headerLength);
       final frame = body;
       accepted.add(id);
       // Delivered asynchronously, as over a radio.

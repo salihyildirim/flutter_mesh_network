@@ -35,7 +35,8 @@ final class _FakeBle extends FlutterBluePlusPlatform {
   }
 
   @override
-  Future<BmBluetoothAdapterState> getAdapterState(BmBluetoothAdapterStateRequest request) async =>
+  Future<BmBluetoothAdapterState> getAdapterState(
+          BmBluetoothAdapterStateRequest request) async =>
       BmBluetoothAdapterState(adapterState: state);
 
   @override
@@ -59,7 +60,8 @@ final class _FakeBle extends FlutterBluePlusPlatform {
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   const channel = MethodChannel('flutter_mesh_network/ble');
-  final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+  final messenger =
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
 
   /// What the native setup check answers; `null` is a complete setup.
   String? problem;
@@ -84,7 +86,9 @@ void main() {
     BleTransport.resetSetupCheck();
   });
 
-  test('reports the adapter state, follows changes and cancels while nothing changes', () async {
+  test(
+      'reports the adapter state, follows changes and cancels while nothing changes',
+      () async {
     final ble = _FakeBle();
     FlutterBluePlusPlatform.instance = ble;
     final states = <RadioState>[];
@@ -108,7 +112,8 @@ void main() {
     final values = <bool>[];
     final sub = MeshNetwork.bluetoothState.listen(values.add);
     await pumpEventQueue();
-    ble.set(BmAdapterStateEnum.on); // the plugin caches the last state across tests
+    ble.set(
+        BmAdapterStateEnum.on); // the plugin caches the last state across tests
     await pumpEventQueue();
     expect(values.last, isTrue);
     await sub.cancel().timeout(const Duration(seconds: 2));
@@ -119,13 +124,14 @@ void main() {
     expect(await MeshNetwork.radioState.toList(), [RadioState.unavailable]);
   });
 
-  test('iOS without the Bluetooth usage description: start refuses, and Bluetooth is never touched',
+  test(
+      'iOS without the Bluetooth usage description: start refuses, and Bluetooth is never touched',
       () async {
     final ble = _FakeBle();
     FlutterBluePlusPlatform.instance = ble;
     problem = 'Info.plist has no NSBluetoothAlwaysUsageDescription';
-    final saysWhy = throwsA(isA<StateError>()
-        .having((e) => e.message, 'message', contains('NSBluetoothAlwaysUsageDescription')));
+    final saysWhy = throwsA(isA<StateError>().having((e) => e.message,
+        'message', contains('NSBluetoothAlwaysUsageDescription')));
 
     final mesh = MeshNetwork(config: const MeshConfig(persistData: false));
     addTearDown(mesh.dispose);
@@ -134,11 +140,14 @@ void main() {
     await expectLater(MeshNetwork.requestPermissions(), saysWhy);
     expect(await MeshNetwork.isBluetoothOn(), isFalse);
     expect(await MeshNetwork.radioState.toList(), [RadioState.unavailable]);
-    expect(ble.supportChecks, 0, reason: 'iOS terminates the app at the first Bluetooth call');
-    expect(nativeCalls, ['setupProblem'], reason: 'asked once, and nothing else was started');
+    expect(ble.supportChecks, 0,
+        reason: 'iOS terminates the app at the first Bluetooth call');
+    expect(nativeCalls, ['setupProblem'],
+        reason: 'asked once, and nothing else was started');
   });
 
-  test('a complete setup lets Bluetooth be used and permissions be asked for', () async {
+  test('a complete setup lets Bluetooth be used and permissions be asked for',
+      () async {
     final ble = _FakeBle();
     FlutterBluePlusPlatform.instance = ble;
     expect(await BleTransport.setupProblem(), isNull);
@@ -147,14 +156,16 @@ void main() {
     final states = <RadioState>[];
     final sub = MeshNetwork.radioState.listen(states.add);
     await pumpEventQueue();
-    ble.set(BmAdapterStateEnum.on); // the plugin caches the last state across tests
+    ble.set(
+        BmAdapterStateEnum.on); // the plugin caches the last state across tests
     await pumpEventQueue();
     expect(states.last, RadioState.on);
     expect(ble.supportChecks, greaterThan(0));
     await sub.cancel().timeout(const Duration(seconds: 2));
   });
 
-  test('requestBluetoothOn asks only on Android (iOS cannot; a request there leaves an orphaned wait)',
+  test(
+      'requestBluetoothOn asks only on Android (iOS cannot; a request there leaves an orphaned wait)',
       () async {
     final ble = _FakeBle();
     FlutterBluePlusPlatform.instance = ble;

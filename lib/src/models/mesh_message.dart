@@ -253,7 +253,8 @@ class MeshMessage {
     final from = text('from', _maxIdLength);
     if (id.isEmpty || from.isEmpty) throw const FormatException('Empty id');
     final to = json['to'];
-    if (to != null && (to is! String || to.isEmpty || to.length > _maxIdLength)) {
+    if (to != null &&
+        (to is! String || to.isEmpty || to.length > _maxIdLength)) {
       throw const FormatException('Invalid field "to"');
     }
 
@@ -294,8 +295,9 @@ class MeshMessage {
     if (createdAt.isBefore(receivedAt.subtract(maxAge))) {
       throw const FormatException('Too old');
     }
-    final byLifetime = receivedAt.add(
-        Duration(milliseconds: ttl < maxTtl.inMilliseconds ? ttl : maxTtl.inMilliseconds));
+    final byLifetime = receivedAt.add(Duration(
+        milliseconds:
+            ttl < maxTtl.inMilliseconds ? ttl : maxTtl.inMilliseconds));
     final byAge = createdAt.add(maxAge);
 
     return MeshMessage(
