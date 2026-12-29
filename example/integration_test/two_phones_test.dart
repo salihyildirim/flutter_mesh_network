@@ -84,8 +84,8 @@ void main() {
         );
         // The answer must leave before the test (and the app) ends.
         final deadline = DateTime.now().add(const Duration(seconds: 90));
-        while (!mesh.isAccepted(answer.id) &&
-            DateTime.now().isBefore(deadline)) {
+        while (
+            !mesh.isAccepted(answer.id) && DateTime.now().isBefore(deadline)) {
           await t.pump(const Duration(seconds: 1));
         }
         expect(

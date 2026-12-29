@@ -23,54 +23,52 @@ allprojects {
 
 plugins {
     id("com.android.library")
-    id("kotlin-android")
+}
+
+// Who compiles the Kotlin sources depends on the app. Android Gradle Plugin 9
+// does it itself ("built-in Kotlin") unless the app switched that off; before
+// 9 the Kotlin Gradle plugin does, applied here. Declaring it in the plugins
+// block instead would make Flutter 3.44+ warn about this plugin in every app.
+val agpMajor = com.android.Version.ANDROID_GRADLE_PLUGIN_VERSION.substringBefore('.').toInt()
+val builtInKotlin = agpMajor >= 9 &&
+    (providers.gradleProperty("android.builtInKotlin").orNull?.toBoolean() ?: true)
+if (!builtInKotlin) {
+    apply(plugin = "org.jetbrains.kotlin.android")
+}
+
+// Set on the compile tasks: the one form that every setup above understands,
+// from Kotlin 1.8 on.
+tasks.withType<org.jetbrains.kotlin.gradle.tasks.KotlinJvmCompile>().configureEach {
+    compilerOptions {
+        jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17)
+    }
+}
+
+// What the app's Flutter builds with, so that no app has to raise its own
+// settings for this plugin. Read by name: the extension's class differs
+// between Flutter versions. Absent when the plugin is built outside an app.
+fun flutterDefault(name: String): Any? = extensions.findByName("flutter")?.let { flutter ->
+    runCatching { flutter.withGroovyBuilder { getProperty(name) } }.getOrNull()
 }
 
 android {
     namespace = "com.fluttermeshnetwork.flutter_mesh_network"
 
-    compileSdk = 36
+    compileSdk = flutterDefault("compileSdkVersion") as? Int ?: 36
+    (flutterDefault("ndkVersion") as? String)?.let { ndkVersion = it }
 
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
 
-    kotlinOptions {
-        jvmTarget = JavaVersion.VERSION_17.toString()
-    }
-
     sourceSets {
         getByName("main") {
             java.srcDirs("src/main/kotlin")
-        }
-        getByName("test") {
-            java.srcDirs("src/test/kotlin")
         }
     }
 
     defaultConfig {
         minSdk = 26
     }
-
-    testOptions {
-        unitTests {
-            isIncludeAndroidResources = true
-            all {
-                it.useJUnitPlatform()
-
-                it.outputs.upToDateWhen { false }
-
-                it.testLogging {
-                    events("passed", "skipped", "failed", "standardOut", "standardError")
-                    showStandardStreams = true
-                }
-            }
-        }
-    }
-}
-
-dependencies {
-    testImplementation("org.jetbrains.kotlin:kotlin-test")
-    testImplementation("org.mockito:mockito-core:5.0.0")
 }

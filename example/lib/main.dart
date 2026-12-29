@@ -137,8 +137,8 @@ class _ExampleAppState extends State<ExampleApp> {
                       subtitle: Text(
                         mine
                             ? (_sent.contains(m.id)
-                                  ? 'me · sent'
-                                  : 'me · waiting for a phone in range')
+                                ? 'me · sent'
+                                : 'me · waiting for a phone in range')
                             : '${m.senderName} · ${m.hopCount} hops',
                       ),
                     );

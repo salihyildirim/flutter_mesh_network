@@ -1,11 +1,15 @@
 #!/usr/bin/env bash
-# What somebody who installs the package gets: a brand-new app that follows
-# the README, built against this checkout with the Flutter that is in PATH.
-# Every complete code sample of the README and the skills is compiled in
-# it, and the sample tests are run.
+# What somebody who installs the package gets: the example's Dart code in a
+# brand-new app. The platform folders are created by the Flutter that is in
+# PATH, the README's steps are applied to them, and the dependencies are
+# resolved anew. Every complete code sample of the README and the skills is
+# compiled in it and the sample tests are run.
 #
 #   fresh_app.sh android
 #   fresh_app.sh ios cocoapods|swiftpm
+#
+# The app is left in $RUNNER_TEMP/mesh_fresh_<platform>[_<packages>], built,
+# for the device tests that follow.
 set -euo pipefail
 
 platform="$1"
@@ -22,13 +26,21 @@ if [ "$platform" = ios ]; then
   fi
 fi
 
+# The example without its platform folders, lockfile and build output.
 rm -rf "$app"
-flutter create --platforms=android,ios --project-name mesh_fresh "$app" >/dev/null
+mkdir -p "$app"
+cp -R "$repo/example/lib" "$repo/example/test" "$repo/example/integration_test" "$app/"
+cp "$repo/example/pubspec.yaml" "$repo/example/analysis_options.yaml" "$app/"
+python3 - "$app/pubspec.yaml" "$repo" <<'PY'
+import pathlib, sys
+pubspec, repo = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2]).resolve()
+text = pubspec.read_text(encoding="utf-8")
+assert text.count("path: ../") == 1
+pubspec.write_text(text.replace("path: ../", f"path: {repo.as_posix()}"), encoding="utf-8")
+PY
 cd "$app"
-flutter pub add flutter_mesh_network --path "$repo"
-
-cp "$repo/example/lib/main.dart" lib/main.dart
-rm -f test/widget_test.dart
+flutter create --platforms=android,ios --org com.fluttermeshnetwork \
+  --project-name flutter_mesh_network_example . >/dev/null
 python3 "$repo/.github/scripts/extract_samples.py" "$repo" .
 
 # README, Android: the two steps.
@@ -47,17 +59,36 @@ path.write_text(f"{head}{sep}\n    {line}{tail}", encoding="utf-8")
 PY
 grep -q ACCESS_FINE_LOCATION "$manifest"
 
+# README, iOS: the two Info.plist entries.
+python3 - ios/Runner/Info.plist <<'PY'
+import plistlib, sys
+with open(sys.argv[1], "rb") as f:
+    plist = plistlib.load(f)
+plist["NSBluetoothAlwaysUsageDescription"] = "Finds and messages nearby devices without internet."
+plist["UIBackgroundModes"] = ["bluetooth-central", "bluetooth-peripheral"]
+with open(sys.argv[1], "wb") as f:
+    plistlib.dump(plist, f)
+PY
+
+flutter pub get
 # Errors only: an app template's lints differ from one Flutter to the next.
 flutter analyze --no-fatal-infos --no-fatal-warnings
 flutter test
 
 if [ "$platform" = android ]; then
   # Maven Central now and then answers 429 to a runner that fetches anew.
+  log="$app/build.log"
   for attempt in 1 2 3; do
-    if flutter build apk --debug; then break; fi
+    if flutter build apk --debug 2>&1 | tee "$log"; then break; fi
     [ "$attempt" = 3 ] && exit 1
     sleep 60
   done
+  # No warning may name this plugin: about the Kotlin Gradle plugin, the
+  # SDK to compile against, or anything else.
+  if grep -n 'flutter_mesh_network' "$log" | grep -v 'flutter_mesh_network_example'; then
+    echo 'The build output mentions the plugin (see above).' >&2
+    exit 1
+  fi
   # The plugin's own permissions reached the app's manifest.
   merged="$(find build/app/intermediates -name AndroidManifest.xml -path '*merged_manifest*' -print -quit)"
   grep -q 'android.permission.BLUETOOTH_ADVERTISE' "$merged"

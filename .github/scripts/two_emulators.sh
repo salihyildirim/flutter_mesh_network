@@ -4,7 +4,8 @@
 # between two Android Bluetooth stacks: advertising, scanning, GATT, chunked
 # writes and the answer coming back.
 #
-# Expects to run in example/, with emulator-5554 already up and the debug
+# Expects to run in the app's folder (the example, or the one fresh_app.sh
+# makes of it), with emulator-5554 already up and the debug
 # APK built. Starts the second emulator itself.
 set -euo pipefail
 
