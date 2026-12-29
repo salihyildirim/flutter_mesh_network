@@ -1,20 +1,23 @@
 /// The type of a mesh message.
 ///
-/// Determines how the mesh network prioritizes and routes the message.
+/// Stored by index: new values are added at the end.
 enum MessageType {
-  /// Free-form text message between users.
+  /// Free-form text message between users ([MeshNetwork.sendText]).
   text,
 
-  /// Location coordinate update (latitude/longitude).
+  /// Not sent by this version: positions travel as [beacon]. Kept so that
+  /// history stored by 0.1.x keeps its meaning.
   location,
 
-  /// Emergency distress signal — highest priority, longest TTL.
+  /// Emergency distress signal — highest priority, longest TTL
+  /// ([MeshNetwork.sendSos]).
   sos,
 
   /// Cancellation of a previous SOS (see [MeshNetwork.cancelSos]).
   sosCancel,
 
-  /// Periodic heartbeat with position data.
+  /// The sender's position, of local interest only
+  /// ([MeshNetwork.broadcastLocation]).
   beacon,
 
   /// Application-defined coordination command (see
@@ -24,30 +27,35 @@ enum MessageType {
 
 /// Priority level of a mesh message.
 ///
-/// Higher priority messages are forwarded first and may use
-/// more aggressive (power-hungry) transports.
+/// Radio work runs by priority: a more urgent message overtakes the ones
+/// queued before it. Stored by index: new values are added at the end.
 enum MessagePriority {
-  /// Background — forwarded only when convenient.
+  /// Background: waits for the next ordinary scan window instead of keeping
+  /// the radio hunting for peers.
   low,
 
   /// Default priority for regular messages.
   normal,
 
-  /// Elevated — forwarded ahead of normal traffic.
+  /// Elevated — goes out ahead of normal traffic.
   high,
 
-  /// Emergency — uses all available transports immediately.
+  /// Emergency: every running transport at once, ahead of everything else,
+  /// and not held back by a peer's back-off.
   critical,
 }
 
-/// Available transport layers for mesh communication.
+/// Available transport layers for mesh communication. Stored by index: new
+/// values are added at the end.
 enum TransportType {
   /// Bluetooth Low Energy: works between Android and iOS. Range is tens of
   /// metres in the open and a few metres through concrete.
   ble,
 
-  /// Wi-Fi Aware on Android / MultipeerConnectivity on iOS. Longer range
-  /// and higher bandwidth, but only between devices of the same platform.
+  /// Wi-Fi Aware on Android / MultipeerConnectivity on iOS, only between
+  /// devices of the same platform.
+  ///
+  /// **Experimental**: opt-in, and not yet verified on physical devices.
   nearby,
 }
 
@@ -57,7 +65,7 @@ enum TransportStrategy {
   /// Battery saver: BLE only, slow retries.
   lowPower,
 
-  /// Default: BLE, plus nearby for location traffic when enabled.
+  /// Default: every configured transport, moderate retries.
   balanced,
 
   /// Every configured transport, faster retries.
@@ -82,38 +90,13 @@ enum RadioState {
   unavailable,
 }
 
-/// Role of a node in the mesh network.
-enum NodeRole {
-  /// General volunteer assisting in the field.
-  volunteer,
-
-  /// Incident commander coordinating the operation.
-  commander,
-
-  /// Team lead managing a group of field workers.
-  teamLead,
-
-  /// Search-and-rescue field operator.
-  searcher,
-
-  /// Medical responder providing first aid or triage.
-  medic,
-
-  /// Civilian or bystander in the affected area.
-  civilian,
-}
-
-/// Current operational status of a node.
+/// What a node last said about itself. Whether it is still around is a
+/// separate question: see `MeshNode.isOnline` and `MeshNode.lastSighted`.
+/// Stored by index: new values are added at the end.
 enum NodeStatus {
-  /// Node is online and operating normally.
+  /// Nothing special.
   active,
 
-  /// Node has gone offline or is unreachable.
-  inactive,
-
-  /// Node has triggered an SOS distress signal.
+  /// The node sent an SOS and has not cancelled it.
   sos,
-
-  /// Node is trapped under rubble and needs rescue.
-  underRubble,
 }

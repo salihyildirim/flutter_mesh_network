@@ -27,19 +27,23 @@ abstract interface class MeshStore {
   /// still recognised until it could no longer be accepted at all.
   Future<int> deleteMessagesCreatedBefore(DateTime cutoff);
 
+  /// Stores [node], replacing what was known under its id.
   Future<void> upsertNode(MeshNode node);
 
+  /// Every stored node.
   Future<List<MeshNode>> getAllNodes();
 
   /// Deletes nodes not seen since [cutoff]; returns how many.
   Future<int> deleteNodesSeenBefore(DateTime cutoff);
 
+  /// Releases the store. Nothing is read or written afterwards.
   Future<void> close();
 }
 
 /// Keeps everything in memory: nothing touches the disk. Survives
 /// `stop()`/`start()` within a process, not an app restart.
 class MemoryMeshStore implements MeshStore {
+  /// An empty store that keeps at most [maxMessages] messages.
   MemoryMeshStore({this.maxMessages = 2000});
 
   /// Oldest messages are dropped beyond this many.

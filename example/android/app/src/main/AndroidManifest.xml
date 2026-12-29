@@ -1,10 +1,8 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
-    <!-- What the README asks apps to add (the plugin declares advertise,
-         connect and wake lock); without BLUETOOTH_SCAN nothing is found. -->
-    <uses-permission android:name="android.permission.BLUETOOTH" android:maxSdkVersion="30" />
-    <uses-permission android:name="android.permission.BLUETOOTH_ADMIN" android:maxSdkVersion="30" />
+    <!-- The one line the plugin cannot add for the app: on Android 11 and
+         lower, Bluetooth scanning needs the location permission. (Everything
+         for Android 12 and higher comes with the plugin.) -->
     <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" android:maxSdkVersion="30" />
-    <uses-permission android:name="android.permission.BLUETOOTH_SCAN" android:usesPermissionFlags="neverForLocation" />
     <application
         android:label="flutter_mesh_network_example"
         android:name="${applicationName}"

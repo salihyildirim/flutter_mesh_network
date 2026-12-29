@@ -370,6 +370,22 @@ void main() {
       expect(ns[0].mesh.strategy, TransportStrategy.balanced);
     });
 
+    test('an SOS goes out without a position (no GPS fix indoors), and keeps a known one', () async {
+      final ns = await network(['a', 'b']);
+      chain(ns);
+      await ns[0].mesh.broadcastLocation(latitude: 39.9, longitude: 32.8);
+      await settle();
+      await ns[0].mesh.sendSos();
+      await settle();
+      final sos = ns[1].received.last;
+      expect(sos.type, MessageType.sos);
+      expect(sos.latitude, isNull);
+      final node = ns[1].mesh.knownNodes['a']!;
+      expect(node.status, NodeStatus.sos);
+      expect((node.latitude, node.longitude), (39.9, 32.8),
+          reason: 'the last position the node sent is still the best one known');
+    });
+
     test('a late copy of an old SOS does not undo its newer cancellation', () async {
       final ns = await network(['a', 'b']);
       await ns[0].mesh.sendSos(latitude: 1, longitude: 1);
@@ -383,6 +399,114 @@ void main() {
       expect(ns[1].received.map((m) => m.type).toList(),
           [MessageType.sosCancel, MessageType.sos]);
       expect(ns[1].mesh.knownNodes['a']!.status, NodeStatus.active);
+    });
+  });
+
+  group('first acceptance', () {
+    test('with a peer in range a message is accepted by the time the send completes', () async {
+      final ns = await network(['a', 'b']);
+      chain(ns);
+      final reported = <String>[];
+      final askedInside = <bool>[];
+      ns[0].mesh.onMessageAccepted.listen((m) {
+        reported.add(m.id);
+        askedInside.add(ns[0].mesh.isAccepted(m.id));
+      });
+      final sent = await ns[0].mesh.sendText('selam');
+      expect(ns[0].mesh.isAccepted(sent.id), isTrue);
+      await settle();
+      expect(reported, [sent.id]);
+      expect(askedInside, [true], reason: 'the event and the question agree');
+      expect(ns[0].mesh.isAccepted('no-such-id'), isFalse);
+    });
+
+    test('with nobody in range it waits, and is reported when a peer turns up — once', () async {
+      final ns = await network(['a', 'b', 'c']);
+      final reported = <String>[];
+      ns[0].mesh.onMessageAccepted.listen((m) => reported.add(m.id));
+      final sent = await ns[0].mesh.sendText('kimse var mı');
+      await settle();
+      expect(ns[0].mesh.isAccepted(sent.id), isFalse);
+      expect(reported, isEmpty);
+
+      air.link(ns[0].radio, ns[1].radio);
+      ns[0].radio.sight(ns[1].radio);
+      await settle();
+      expect(ns[0].mesh.isAccepted(sent.id), isTrue);
+      expect(reported, [sent.id]);
+
+      await Future<void>.delayed(const Duration(milliseconds: 2100)); // sighting flush gap
+      air.link(ns[0].radio, ns[2].radio);
+      ns[0].radio.sight(ns[2].radio);
+      await settle();
+      expect(ns[2].received, hasLength(1));
+      expect(reported, hasLength(1), reason: 'a second peer is not a second report');
+    });
+
+    test('a relay does not report the messages it passes on', () async {
+      final ns = await network(['a', 'b', 'c']);
+      chain(ns);
+      final reported = <String>[];
+      ns[1].mesh.onMessageAccepted.listen((m) => reported.add(m.id));
+      final sent = await ns[0].mesh.sendText('x');
+      await settle();
+      expect(ns[2].received, hasLength(1));
+      expect(reported, isEmpty);
+      expect(ns[1].mesh.isAccepted(sent.id), isTrue, reason: 'b does know that c took it');
+    });
+
+    test('after a restart the message counts as waiting again until a peer takes it', () async {
+      final ns = await network(['a', 'b']);
+      chain(ns);
+      final sent = await ns[0].mesh.sendText('x');
+      expect(ns[0].mesh.isAccepted(sent.id), isTrue);
+      await ns[0].mesh.stop();
+      await ns[0].start();
+      expect(ns[0].mesh.isAccepted(sent.id), isFalse, reason: 'who has it is not remembered');
+    });
+  });
+
+  group('custom transports', () {
+    test('a transport that fails to start does not take the others down', () async {
+      final healthy = FakeRadio(air, const MeshConfig());
+      final mesh = MeshNetwork.custom(
+          config: const MeshConfig(), transports: [_BrokenRadio(air, const MeshConfig()), healthy]);
+      addTearDown(mesh.dispose);
+      await mesh.start(userId: 'x', userName: 'X');
+      expect(mesh.isRunning, isTrue);
+      expect(mesh.activeTransports, [TransportType.ble]);
+      await mesh.sendText('hello');
+      expect(healthy.broadcasts, 1);
+    });
+
+    test('without the Bluetooth transport, withBleScanPaused simply runs the action', () async {
+      final mesh = MeshNetwork.custom(
+          config: const MeshConfig(), transports: [FakeRadio(air, const MeshConfig())]);
+      addTearDown(mesh.dispose);
+      expect(await mesh.withBleScanPaused(() async => 5), 5);
+    });
+
+    test('transports that share a type all carry the message', () async {
+      final first = FakeRadio(air, const MeshConfig());
+      final second = FakeRadio(air, const MeshConfig());
+      final mesh = MeshNetwork.custom(config: const MeshConfig(), transports: [first, second]);
+      addTearDown(mesh.dispose);
+      await mesh.start(userId: 'x', userName: 'X');
+      await mesh.sendText('hello');
+      expect(first.broadcasts, 1);
+      expect(second.broadcasts, 1, reason: 'the second transport of the same type was skipped');
+    });
+
+    test('a transport that is down is not written to; the other still is', () async {
+      final down = FakeRadio(air, const MeshConfig());
+      final up = FakeRadio(air, const MeshConfig());
+      final mesh = MeshNetwork.custom(config: const MeshConfig(), transports: [down, up]);
+      addTearDown(mesh.dispose);
+      await mesh.start(userId: 'x', userName: 'X');
+      down.active = false;
+      await mesh.sendText('hello');
+      expect(down.broadcasts, 0);
+      expect(up.broadcasts, 1);
     });
   });
 
@@ -403,6 +527,9 @@ void main() {
       expect(() => ns[0].mesh.sendText('çok uzun mesaj'), throwsArgumentError);
       expect(() => ns[0].mesh.start(userId: '', userName: 'x'), throwsArgumentError);
       expect(() => ns[0].mesh.sendSos(latitude: 91, longitude: 0), throwsArgumentError);
+      expect(() => ns[0].mesh.sendSos(latitude: 39.9), throwsArgumentError,
+          reason: 'half a position is a mistake, not a position');
+      expect(() => ns[0].mesh.cancelSos(longitude: 32.8), throwsArgumentError);
     });
 
     test('overlapping start and stop calls leave a consistent state', () async {
@@ -503,4 +630,12 @@ void main() {
           isEmpty);
     });
   });
+}
+
+/// A radio whose driver fails while it comes up.
+class _BrokenRadio extends FakeRadio {
+  _BrokenRadio(super.air, super.config);
+
+  @override
+  Future<bool> start({required String userId}) async => throw StateError('radio down');
 }

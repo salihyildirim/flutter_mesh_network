@@ -25,6 +25,8 @@ import 'package:cryptography/dart.dart';
 /// replayed to fake presence. Presence only turns into a *named* node once
 /// sealed traffic from that user has been seen.
 class PeerTokens {
+  /// Tokens of the network sealed with [networkKey], or of the open network
+  /// when it is `null`.
   PeerTokens(List<int>? networkKey)
       : _key = networkKey == null ? null : SecretKeyData(networkKey),
         _netTagBytes = _deriveNetTag(networkKey) {

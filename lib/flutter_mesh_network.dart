@@ -1,4 +1,4 @@
-﻿/// Offline mesh networking for Flutter: device-to-device messaging over
+/// Offline mesh networking for Flutter: device-to-device messaging over
 /// Bluetooth LE (and optionally Wi-Fi Aware / MultipeerConnectivity), with
 /// no internet or cellular infrastructure.
 library;

@@ -339,7 +339,9 @@ class BlePeripheralHandler(private val context: Context) {
                         else BluetoothGatt.GATT_REQUEST_NOT_SUPPORTED,
                         0, null
                     )
-                } catch (_: SecurityException) {
+                } catch (_: Exception) {
+                    // Permission revoked, or the stack gave up on this link:
+                    // nothing here may take the app down.
                 }
             }
         }
@@ -347,7 +349,7 @@ class BlePeripheralHandler(private val context: Context) {
         override fun onExecuteWrite(device: BluetoothDevice, requestId: Int, execute: Boolean) {
             try {
                 server?.sendResponse(device, requestId, BluetoothGatt.GATT_REQUEST_NOT_SUPPORTED, 0, null)
-            } catch (_: SecurityException) {
+            } catch (_: Exception) {
             }
         }
     }

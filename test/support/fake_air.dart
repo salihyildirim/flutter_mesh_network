@@ -78,12 +78,7 @@ class FakeRadio implements MeshTransport {
   Stream<PeerSighting> get sightings => _seen.stream;
 
   @override
-  Future<bool> start({
-    required String userId,
-    required String userName,
-    double? latitude,
-    double? longitude,
-  }) async {
+  Future<bool> start({required String userId}) async {
     this.userId = userId;
     active = true;
     return true;
@@ -121,8 +116,6 @@ class FakeRadio implements MeshTransport {
         rssi: rssi,
       ));
 
-  @override
-  Future<void> updateLocation(double latitude, double longitude) async {}
 
   @override
   void setUrgentDiscovery(bool urgent) => this.urgent = urgent;

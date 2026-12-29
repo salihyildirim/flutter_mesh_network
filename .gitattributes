@@ -1,0 +1,7 @@
+# One line ending everywhere: the published package is built from the
+# working tree.
+* text=auto eol=lf
+*.bat text eol=crlf
+*.png binary
+*.jpg binary
+*.jar binary

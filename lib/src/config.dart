@@ -19,9 +19,10 @@ class MeshConfig {
   // Identity
   // ---------------------------------------------------------------------------
 
-  /// Bonjour / NSD service name used by the [TransportType.nearby]
-  /// transport. Must be ≤ 15 characters, lowercase alphanumeric + hyphens
-  /// (required by MultipeerConnectivity / Wi-Fi Aware).
+  /// Service name used by the [TransportType.nearby] transport only: at most
+  /// 15 characters, lowercase letters, digits and hyphens (a Bonjour service
+  /// type on iOS, the Wi-Fi Aware service name on Android). Devices find each
+  /// other only under the same name. BLE does not use it.
   final String serviceName;
 
   // ---------------------------------------------------------------------------
@@ -32,12 +33,17 @@ class MeshConfig {
   ///
   /// Defaults to BLE only: it is the one radio that works between Android
   /// and iOS. [TransportType.nearby] (Wi-Fi Aware on Android,
-  /// MultipeerConnectivity on iOS) only links devices of the same platform
-  /// and needs extra platform setup — see the README before enabling it.
+  /// MultipeerConnectivity on iOS) is experimental, only links devices of
+  /// the same platform and needs extra platform setup — see the README
+  /// before enabling it.
   final Set<TransportType> transports;
 
   /// GATT service UUID used for mesh communication. Only devices using
   /// the same UUID see each other.
+  ///
+  /// The default is the public Nordic UART Service UUID, which unrelated
+  /// gadgets advertise too. Generate your own pair (this and
+  /// [bleTxCharUuid]) for a real app.
   final String bleServiceUuid;
 
   /// GATT characteristic UUID that peers write mesh frames to.
@@ -48,6 +54,16 @@ class MeshConfig {
 
   /// Interval between consecutive BLE scan windows.
   final Duration bleRescanInterval;
+
+  /// Whether this app is covered by a commercial `flutter_blue_plus` license.
+  ///
+  /// The BLE transport is built on `flutter_blue_plus`, which is free for
+  /// personal, nonprofit and educational use and needs a paid commercial
+  /// license for any for-profit use (see its LICENSE). This package declares
+  /// one or the other to `flutter_blue_plus` on your behalf every time it
+  /// connects: nonprofit by default, commercial when this is `true`. Set it
+  /// truthfully; it changes nothing else.
+  final bool commercialBleLicense;
 
   // ---------------------------------------------------------------------------
   // Security
@@ -129,6 +145,9 @@ class MeshConfig {
   /// message payloads, names, ids or positions.
   final bool enableLogging;
 
+  /// Creates a configuration. Every value has a default; the ones a real app
+  /// sets are [networkKey] (encryption) and its own [bleServiceUuid] /
+  /// [bleTxCharUuid] pair.
   const MeshConfig({
     this.serviceName = 'mesh-net',
     this.transports = const {TransportType.ble},
@@ -136,6 +155,7 @@ class MeshConfig {
     this.bleTxCharUuid = '6e400002-b5a3-f393-e0a9-e50e24dcca9e',
     this.bleScanDuration = const Duration(seconds: 10),
     this.bleRescanInterval = const Duration(seconds: 30),
+    this.commercialBleLicense = false,
     this.networkKey,
     this.maxClockSkew = const Duration(hours: 1),
     this.maxHops = 10,
@@ -170,6 +190,7 @@ class MeshConfig {
     String? bleTxCharUuid,
     Duration? bleScanDuration,
     Duration? bleRescanInterval,
+    bool? commercialBleLicense,
     List<int>? networkKey,
     Duration? maxClockSkew,
     int? maxHops,
@@ -190,6 +211,7 @@ class MeshConfig {
       bleTxCharUuid: bleTxCharUuid ?? this.bleTxCharUuid,
       bleScanDuration: bleScanDuration ?? this.bleScanDuration,
       bleRescanInterval: bleRescanInterval ?? this.bleRescanInterval,
+      commercialBleLicense: commercialBleLicense ?? this.commercialBleLicense,
       networkKey: networkKey ?? this.networkKey,
       maxClockSkew: maxClockSkew ?? this.maxClockSkew,
       maxHops: maxHops ?? this.maxHops,

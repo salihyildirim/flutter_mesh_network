@@ -1,9 +1,20 @@
-﻿<manifest xmlns:android="http://schemas.android.com/apk/res/android">
-    <!-- Advertising this node (BLE peripheral) and writing to peers. Scan,
-         legacy Bluetooth and location permissions are declared by
-         flutter_blue_plus; see the README for the runtime requests. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+    <!-- Everything Bluetooth needs on Android 12 and higher, merged into the
+         app: nothing to add there. `neverForLocation` is what lets scanning
+         work without the location permission; an app that derives location
+         from Bluetooth scans removes the flag (see the README). -->
+    <uses-permission
+        android:name="android.permission.BLUETOOTH_SCAN"
+        android:usesPermissionFlags="neverForLocation"
+        tools:targetApi="s" />
     <uses-permission android:name="android.permission.BLUETOOTH_ADVERTISE" />
     <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
+    <!-- Android 11 and lower. Scanning needs ACCESS_FINE_LOCATION there too,
+         which is left to the app: declared here it could not be told apart
+         from an app's own use of location. -->
+    <uses-permission android:name="android.permission.BLUETOOTH" android:maxSdkVersion="30" />
+    <uses-permission android:name="android.permission.BLUETOOTH_ADMIN" android:maxSdkVersion="30" />
     <!-- Keeps the CPU awake for a few seconds after a frame arrives with the
          screen off, so it is decoded and relayed before the device suspends. -->
     <uses-permission android:name="android.permission.WAKE_LOCK" />

@@ -1,5 +1,5 @@
-# Dart tests on Linux; the iOS (Swift) side compiled on macOS through the
-# example app, since it cannot be built anywhere else.
+# Dart tests and packaging checks on Linux; the Android (Kotlin) and iOS
+# (Swift) sides compiled through the example app.
 name: ci
 
 on:
@@ -25,6 +25,33 @@ jobs:
       - run: flutter pub get
       - run: flutter analyze
       - run: flutter test
+      - run: flutter analyze
+        working-directory: example
+      # The skills shipped for AI coding assistants follow the Agent Skills
+      # specification and the package-prefix naming rule.
+      - run: dart run skills_lint --skills-directory skills/ --published-skill-name --check-relative-paths
+      # What pub.dev would reject or warn about.
+      - run: flutter pub publish --dry-run
+
+  android:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: 3.41.4
+          channel: stable
+          cache: true
+      - run: flutter pub get
+        working-directory: example
+      # Compiles the plugin's Kotlin and merges its manifest into an app.
+      - run: flutter build apk --debug
+        working-directory: example
 
   ios:
     runs-on: macos-15

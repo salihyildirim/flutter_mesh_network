@@ -15,12 +15,14 @@ class DeviceSighting {
   /// Received signal strength in dBm.
   final int rssi;
 
-  /// Whether this sighting is another node of this mesh network
-  /// (advertising under the mesh name prefix).
+  /// Whether the device advertises the mesh service
+  /// (`MeshConfig.bleServiceUuid`) — of this network or of another one.
   final bool isMeshPeer;
 
+  /// When the advertisement was received.
   final DateTime timestamp;
 
+  /// Creates a sighting record.
   const DeviceSighting({
     required this.id,
     required this.name,

@@ -13,6 +13,7 @@ import '../models/mesh_message.dart';
 /// When BLE is not running the message goes over whatever is: a message
 /// is never left without a road.
 class TransportSelector {
+  /// Creates the (stateless) selector.
   const TransportSelector();
 
   static const _criticalBattery = 0.15;

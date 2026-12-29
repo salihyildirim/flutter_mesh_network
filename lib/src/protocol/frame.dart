@@ -71,12 +71,16 @@ abstract final class Frame {
 /// dropped when the next chunk comes after [staleAfter] — the sender gave
 /// up on it, and gluing a new frame onto its remains would corrupt both.
 class FrameReader {
+  /// Creates a reader for one sender's stream of chunks.
   FrameReader({
     this.maxBodyLength = Frame.maxBodyLength,
     this.staleAfter = const Duration(seconds: 10),
   });
 
+  /// Frames announcing a longer body are treated as garbage.
   final int maxBodyLength;
+
+  /// How long a half-received frame is kept waiting for its next chunk.
   final Duration staleAfter;
 
   Uint8List _buffer = Uint8List(0);

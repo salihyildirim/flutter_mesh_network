@@ -1,9 +1,13 @@
+import CoreBluetooth
 import Flutter
 import UIKit
 
 /// Plugin entry point. Two channels:
 /// - `flutter_mesh_network/ble`    → BlePeripheralHandler (CoreBluetooth)
 /// - `flutter_mesh_network/nearby` → MeshConnectivityHandler (MultipeerConnectivity)
+///
+/// Both answer `setupProblem`: what the app's Info.plist lacks, in words a
+/// developer can act on.
 public class FlutterMeshNetworkPlugin: NSObject, FlutterPlugin {
 
     private let ble = BlePeripheralHandler()
@@ -41,52 +45,73 @@ public class FlutterMeshNetworkPlugin: NSObject, FlutterPlugin {
 
     private func handleBle(_ call: FlutterMethodCall, result: @escaping FlutterResult) {
         switch call.method {
+        case "setupProblem":
+            result(Self.bluetoothSetupProblem())
         case "start":
-            result(ble.start(arguments: call.arguments as? [String: Any] ?? [:]))
+            // Never without the usage description: iOS would end the app.
+            if Self.bluetoothSetupProblem() != nil {
+                result(false)
+            } else {
+                result(ble.start(arguments: call.arguments as? [String: Any] ?? [:]))
+            }
         case "stop":
             ble.stop()
             result(nil)
         case "requestPermissions":
-            result(true) // CoreBluetooth asks the user itself on first use
+            // CoreBluetooth asks the user itself on first use; only a refusal
+            // is known beforehand.
+            result(Self.bluetoothAllowed())
         default:
             result(FlutterMethodNotImplemented)
         }
+    }
+
+    /// iOS terminates an app that touches CoreBluetooth without a usage
+    /// description, so the key is looked for before anything does.
+    private static func bluetoothSetupProblem() -> String? {
+        let text = Bundle.main.object(forInfoDictionaryKey: "NSBluetoothAlwaysUsageDescription") as? String
+        if let text = text, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return nil
+        }
+        return "Info.plist has no NSBluetoothAlwaysUsageDescription. iOS terminates an app that "
+            + "uses Bluetooth without it: add the key to ios/Runner/Info.plist with a sentence "
+            + "telling the user why the app uses Bluetooth (see \"iOS setup\" in the "
+            + "flutter_mesh_network README)."
+    }
+
+    private static func bluetoothAllowed() -> Bool {
+        if #available(iOS 13.1, *) {
+            let authorization = CBManager.authorization
+            return authorization != .denied && authorization != .restricted
+        }
+        return true
     }
 
     // MARK: - Nearby (MultipeerConnectivity)
 
     private func handleNearby(_ call: FlutterMethodCall, result: @escaping FlutterResult) {
         let args = call.arguments as? [String: Any] ?? [:]
+        let serviceName = args["serviceName"] as? String ?? ""
         switch call.method {
+        case "setupProblem":
+            result(mesh.setupProblem(serviceName: serviceName))
         case "isAvailable":
             mesh.logging = args["logging"] as? Bool ?? false
-            result(mesh.isAvailable())
+            result(true)
         case "publish":
             result(mesh.startPublishing(
-                serviceName: args["serviceName"] as? String ?? "mesh-net",
+                serviceName: serviceName,
                 userId: args["userId"] as? String ?? ""
             ))
         case "subscribe":
-            result(mesh.startSubscribing(serviceName: args["serviceName"] as? String ?? "mesh-net"))
+            result(mesh.startSubscribing(serviceName: serviceName))
         case "sendMessage":
             result(mesh.sendMessage(
                 peerId: args["peerId"] as? String ?? "",
                 data: args["data"] as? String ?? ""
             ))
-        case "broadcastMessage":
-            result(mesh.broadcastMessage(data: args["data"] as? String ?? ""))
         case "getPeers":
             result(mesh.getPeers())
-        case "measureDistance":
-            result(nil) // MultipeerConnectivity exposes no distance or RSSI
-        case "updateLocation":
-            result(nil) // positions travel inside messages
-        case "stopPublish":
-            mesh.stopPublish()
-            result(nil)
-        case "stopSubscribe":
-            mesh.stopSubscribe()
-            result(nil)
         case "stop":
             mesh.stop()
             result(nil)

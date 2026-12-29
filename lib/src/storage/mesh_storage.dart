@@ -9,6 +9,7 @@ import 'mesh_store.dart';
 
 /// [MeshStore] backed by SQLite (`sqflite`). Opened lazily on first use.
 class SqliteMeshStore implements MeshStore {
+  /// A store in the database file [databaseName].
   SqliteMeshStore(this.databaseName);
 
   /// File name inside the platform's database directory.
@@ -22,16 +23,17 @@ class SqliteMeshStore implements MeshStore {
     final path = p.join(await getDatabasesPath(), databaseName);
     return openDatabase(
       path,
-      version: 2,
+      version: 3,
       onCreate: (db, _) async {
         await _createMessages(db);
         await _createNodes(db);
         MeshLogger.storage('Database created');
       },
       onUpgrade: (db, from, to) async {
-        // 0.1.x keyed nodes by rotating BLE addresses and display names;
-        // those rows cannot be mapped to user ids. Messages are kept.
-        if (from < 2) {
+        // 0.1.x keyed nodes by rotating BLE addresses and display names, and
+        // the 0.2.0 pre-releases stored other columns. Node rows are only a
+        // cache of what the traffic says: start clean. Messages are kept.
+        if (from < 3) {
           await db.execute('DROP TABLE IF EXISTS nodes');
           await _createNodes(db);
         }
@@ -66,11 +68,9 @@ class SqliteMeshStore implements MeshStore {
       CREATE TABLE nodes (
         id              TEXT PRIMARY KEY,
         name            TEXT NOT NULL,
-        role            INTEGER NOT NULL DEFAULT 0,
         status          INTEGER NOT NULL DEFAULT 0,
         latitude        REAL,
         longitude       REAL,
-        batteryLevel    REAL,
         connectionType  INTEGER,
         lastSeen        TEXT NOT NULL,
         signalStrength  INTEGER NOT NULL DEFAULT 0

@@ -27,6 +27,9 @@ class _ExampleAppState extends State<ExampleApp> {
   );
 
   final _messages = <MeshMessage>[];
+
+  /// Own messages a phone in range has taken.
+  final _sent = <String>{};
   final _subs = <StreamSubscription<Object?>>[];
   bool _running = false;
 
@@ -35,6 +38,7 @@ class _ExampleAppState extends State<ExampleApp> {
     super.initState();
     _subs
       ..add(_mesh.onMessage.listen((m) => setState(() => _messages.insert(0, m))))
+      ..add(_mesh.onMessageAccepted.listen((m) => setState(() => _sent.add(m.id))))
       ..add(_mesh.onNodeChanged.listen((_) => setState(() {})))
       ..add(MeshNetwork.bluetoothState.listen((_) => setState(() {})));
   }
@@ -113,7 +117,9 @@ class _ExampleAppState extends State<ExampleApp> {
                         color: m.type == MessageType.sos ? Colors.red : null,
                       ),
                       title: Text(m.payload),
-                      subtitle: Text('${mine ? 'me' : m.senderName} · ${m.hopCount} hops'),
+                      subtitle: Text(mine
+                          ? (_sent.contains(m.id) ? 'me · sent' : 'me · waiting for a phone in range')
+                          : '${m.senderName} · ${m.hopCount} hops'),
                     );
                   },
                 ),

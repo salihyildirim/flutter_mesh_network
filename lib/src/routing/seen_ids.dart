@@ -7,8 +7,10 @@
 /// database check — and it must not grow without bound: beyond [capacity]
 /// the ids closest to expiry go first.
 class SeenIds {
+  /// Remembers at most [capacity] ids.
   SeenIds(this.capacity) : assert(capacity > 0);
 
+  /// The most ids remembered at once.
   final int capacity;
   final _until = <String, int>{};
 
@@ -22,13 +24,16 @@ class SeenIds {
     return true;
   }
 
+  /// Whether [id] is remembered at [now].
   bool contains(String id, {required DateTime now}) {
     final cur = _until[id];
     return cur != null && cur > now.millisecondsSinceEpoch;
   }
 
+  /// How many ids are held, expired ones included until room is needed.
   int get length => _until.length;
 
+  /// Forgets everything.
   void clear() => _until.clear();
 
   void _makeRoom(DateTime now) {

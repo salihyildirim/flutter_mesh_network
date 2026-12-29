@@ -3,36 +3,33 @@ import 'dart:math' as math;
 import 'enums.dart';
 import 'parse_helpers.dart';
 
-/// A peer device discovered on the mesh network.
+/// Another device of this mesh, as this device knows it.
 ///
-/// Nodes are identified by a unique [id] and carry metadata
-/// such as position, signal strength, and connection type.
+/// A node appears once a message from it has arrived (directly or through
+/// relays): that is where its [id] and [name] come from. Immutable; every
+/// update arrives as a new object on `MeshNetwork.onNodeChanged`.
 class MeshNode {
-  /// Unique identifier for this node (typically the BLE remote id).
+  /// The user id the node was started with (`MeshNetwork.start`).
   final String id;
 
-  /// Human-readable display name of this node.
+  /// Display name the node was started with.
   final String name;
 
-  /// The role this node plays in the mesh (e.g. volunteer, medic).
-  final NodeRole role;
-
-  /// Current operational status of this node.
+  /// Whether the node has an SOS out.
   final NodeStatus status;
 
-  /// Last known latitude of this node, if available.
+  /// Last position the node sent (SOS, beacon), if any.
   final double? latitude;
 
-  /// Last known longitude of this node, if available.
+  /// Last position the node sent (SOS, beacon), if any.
   final double? longitude;
 
-  /// Battery level of this node as a fraction (0.0 – 1.0), if known.
-  final double? batteryLevel;
-
-  /// The transport layer through which this node was discovered.
+  /// The transport this node was last in direct contact over; `null` when
+  /// it has only been heard through relays.
   final TransportType? connectionType;
 
-  /// Timestamp of the most recent communication with this node.
+  /// When this node was last heard from, directly or through a relay (then
+  /// dated by when the relayed message was created).
   final DateTime lastSeen;
 
   /// Received signal strength indicator (RSSI) in dBm, measured at
@@ -48,14 +45,13 @@ class MeshNode {
   /// measuring the signal, so this can be older than [lastSighted].
   final DateTime? signalAt;
 
+  /// Creates a node record.
   const MeshNode({
     required this.id,
     required this.name,
-    this.role = NodeRole.volunteer,
     this.status = NodeStatus.active,
     this.latitude,
     this.longitude,
-    this.batteryLevel,
     this.connectionType,
     required this.lastSeen,
     this.signalStrength = 0,
@@ -85,7 +81,6 @@ class MeshNode {
     NodeStatus? status,
     double? latitude,
     double? longitude,
-    double? batteryLevel,
     TransportType? connectionType,
     DateTime? lastSeen,
     int? signalStrength,
@@ -95,11 +90,9 @@ class MeshNode {
     return MeshNode(
       id: id,
       name: name,
-      role: role,
       status: status ?? this.status,
       latitude: latitude ?? this.latitude,
       longitude: longitude ?? this.longitude,
-      batteryLevel: batteryLevel ?? this.batteryLevel,
       connectionType: connectionType ?? this.connectionType,
       lastSeen: lastSeen ?? this.lastSeen,
       signalStrength: signalStrength ?? this.signalStrength,
@@ -112,15 +105,14 @@ class MeshNode {
   // Serialization
   // ---------------------------------------------------------------------------
 
-  /// Converts this node to a JSON-compatible map.
+  /// Converts this node to a JSON-compatible map. Live state ([lastSighted],
+  /// [signalAt]) is left out: it means nothing after a restart.
   Map<String, dynamic> toJson() => {
         'id': id,
         'name': name,
-        'role': role.name,
         'status': status.name,
         if (latitude != null) 'latitude': latitude,
         if (longitude != null) 'longitude': longitude,
-        if (batteryLevel != null) 'batteryLevel': batteryLevel,
         if (connectionType != null) 'connectionType': connectionType!.name,
         'lastSeen': lastSeen.toIso8601String(),
         'signalStrength': signalStrength,
@@ -129,7 +121,6 @@ class MeshNode {
   /// Serializes for SQLite storage (enums as integer indices).
   Map<String, dynamic> toDbMap() {
     final map = toJson();
-    map['role'] = role.index;
     map['status'] = status.index;
     map['connectionType'] = connectionType?.index;
     return map;
@@ -140,11 +131,9 @@ class MeshNode {
     return MeshNode(
       id: json['id'] as String,
       name: json['name'] as String,
-      role: parseEnum(json['role'], NodeRole.values, NodeRole.volunteer),
       status: parseEnum(json['status'], NodeStatus.values, NodeStatus.active),
       latitude: (json['latitude'] as num?)?.toDouble(),
       longitude: (json['longitude'] as num?)?.toDouble(),
-      batteryLevel: (json['batteryLevel'] as num?)?.toDouble(),
       connectionType: json['connectionType'] != null
           ? parseEnum(
               json['connectionType'], TransportType.values, TransportType.ble)

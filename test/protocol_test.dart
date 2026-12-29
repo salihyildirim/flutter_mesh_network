@@ -279,6 +279,46 @@ void main() {
     });
   });
 
+  group('MeshNode', () {
+    test('storage round trip keeps what is stored; live state is not stored', () {
+      final at = DateTime(2026, 12, 29, 10);
+      final node = MeshNode(
+        id: 'u1',
+        name: 'Ada',
+        status: NodeStatus.sos,
+        latitude: 39.9,
+        longitude: 32.8,
+        connectionType: TransportType.nearby,
+        lastSeen: at,
+        signalStrength: -61,
+        lastSighted: at,
+        signalAt: at,
+      );
+      for (final map in [node.toJson(), node.toDbMap()]) {
+        final back = MeshNode.fromJson(map);
+        expect(back.id, 'u1');
+        expect(back.name, 'Ada');
+        expect(back.status, NodeStatus.sos);
+        expect(back.latitude, 39.9);
+        expect(back.longitude, 32.8);
+        expect(back.connectionType, TransportType.nearby);
+        expect(back.lastSeen, at);
+        expect(back.signalStrength, -61);
+        expect(back.lastSighted, isNull);
+        expect(back.signalAt, isNull);
+      }
+      expect(node.toDbMap().keys.toSet(),
+          {'id', 'name', 'status', 'latitude', 'longitude', 'connectionType', 'lastSeen', 'signalStrength'},
+          reason: 'exactly the columns of the nodes table');
+    });
+
+    test('a node heard only through relays has no connection type', () {
+      final back = MeshNode.fromJson(MeshNode(id: 'u', name: 'N', lastSeen: DateTime(2026)).toDbMap());
+      expect(back.connectionType, isNull);
+      expect(back.status, NodeStatus.active);
+    });
+  });
+
   group('MeshMessage', () {
     test('storage JSON round trip', () {
       final m = message(via: const ['a', 'b']);

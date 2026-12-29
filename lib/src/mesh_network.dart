@@ -24,14 +24,17 @@ import 'transport/transport.dart';
 /// ```dart
 /// final mesh = MeshNetwork(config: MeshConfig(networkKey: teamKey));
 /// mesh.onMessage.listen((m) => print('${m.senderName}: ${m.payload}'));
-/// await MeshNetwork.requestPermissions();
-/// await mesh.start(userId: myStableId, userName: 'Ahmet');
-/// await mesh.sendText('Bina girişindeyim');
+/// if (await MeshNetwork.requestPermissions()) {
+///   await mesh.start(userId: myStableId, userName: 'Ada');
+///   await mesh.sendText('At the north entrance');
+/// }
 /// await mesh.dispose();
 /// ```
 ///
-/// Only one instance may exist per isolate: the native radios are shared.
-/// Dispose the old one before creating another.
+/// Create it once and keep it for the life of the app (a service or
+/// singleton, never a widget's `build`): only one instance may exist per
+/// isolate, because the native radios are shared. Dispose the old one before
+/// creating another.
 class MeshNetwork {
   /// Creates a mesh network with the given [config]. Nothing touches the
   /// radio until [start].
@@ -60,11 +63,13 @@ class MeshNetwork {
     return mesh;
   }
 
-  /// Builds a network on custom transports and storage (tests, simulators).
-  /// Not subject to the one-instance rule. [clock] stands in for this
-  /// device's clock (messages are dated with it), e.g. to simulate devices
-  /// whose clocks disagree; the transports must decode with the same clock.
-  @visibleForTesting
+  /// Builds a network on your own transports and storage: another radio (a
+  /// LAN, LoRa, a simulated medium) or a whole mesh inside a unit test.
+  ///
+  /// Not subject to the one-instance rule, and no platform setup is checked.
+  /// [store] defaults to memory. [clock] stands in for this device's clock
+  /// (messages are dated with it), e.g. to simulate devices whose clocks
+  /// disagree; the transports must decode with the same clock.
   factory MeshNetwork.custom({
     required MeshConfig config,
     required List<MeshTransport> transports,
@@ -176,17 +181,27 @@ class MeshNetwork {
   /// granted: on Android 12+ the nearby-device permissions (scan, advertise,
   /// connect), on Android 11 and below fine location (BLE scanning requires
   /// it there). With [nearby], also what Wi-Fi Aware needs (nearby Wi-Fi
-  /// devices on Android 13+, fine location below). iOS prompts by itself on
-  /// first use and reports `true`. Call before [start]; without them the
-  /// transports do not come up.
-  static Future<bool> requestPermissions({bool nearby = false}) =>
-      BleTransport.requestPermissions(nearby: nearby);
+  /// devices on Android 13+, fine location below). Call before [start];
+  /// without them the transports do not come up.
+  ///
+  /// iOS asks the user by itself the first time Bluetooth is used, so this
+  /// reports `true` there until the user has refused (then `false`: only
+  /// the Settings app can change it; [radioState] reports
+  /// [RadioState.unauthorized]).
+  ///
+  /// Throws [StateError] when the app's platform setup is incomplete — see
+  /// [start].
+  static Future<bool> requestPermissions({bool nearby = false}) async {
+    final problem = await BleTransport.setupProblem();
+    if (problem != null) throw StateError(problem);
+    return BleTransport.requestPermissions(nearby: nearby);
+  }
 
   /// Whether the device's Bluetooth adapter is on. Check before [start] to
   /// warn the user: BLE fails silently when the adapter is off.
   static Future<bool> isBluetoothOn() async {
     try {
-      if (!await FlutterBluePlus.isSupported) return false;
+      if (!await _isSupported()) return false;
       final state = await FlutterBluePlus.adapterState
           .firstWhere((s) => s != BluetoothAdapterState.unknown)
           .timeout(const Duration(seconds: 3));
@@ -237,6 +252,9 @@ class MeshNetwork {
 
   static Future<bool> _isSupported() async {
     try {
+      // Not before the platform setup is known to be complete: see
+      // BleTransport.setupProblem.
+      if (await BleTransport.setupProblem() != null) return false;
       return await FlutterBluePlus.isSupported;
     } catch (_) {
       return false;
@@ -262,6 +280,23 @@ class MeshNetwork {
   /// it — plus the messages it sends itself (compare [MeshMessage.senderId]
   /// with [userId] to tell them apart).
   Stream<MeshMessage> get onMessage => _router.messages;
+
+  /// This device's own messages, each at the moment the first peer in range
+  /// has accepted it: the message has left the phone (the single tick of a
+  /// chat app). One sent with nobody in range is reported when somebody
+  /// turns up, at any time until it expires.
+  ///
+  /// It says the message is on its way, not that it arrived: across several
+  /// hops only the recipient can confirm that, by answering (see
+  /// [sendCommand]). Reported once per message — and once more if the mesh
+  /// is restarted while the message is alive, when it goes out anew.
+  Stream<MeshMessage> get onMessageAccepted => _router.accepted;
+
+  /// Whether a peer has accepted the message with [messageId] — asked right
+  /// after a send: whether anybody in range took it. `false` while it waits
+  /// for its first peer, and for a message this device no longer carries
+  /// (it expired, or the mesh was restarted since).
+  bool isAccepted(String messageId) => _router.isAccepted(messageId);
 
   /// Emits whenever a node is discovered or updated.
   Stream<MeshNode> get onNodeChanged => _router.nodes;
@@ -291,6 +326,22 @@ class MeshNetwork {
   /// Returns to duty-cycled discovery.
   void stopPeerTracking() => _ble?.setTracking(false);
 
+  /// Runs [action] while the mesh leaves the Bluetooth scanner alone, for
+  /// apps that use flutter_blue_plus themselves (a sensor, a LoRa radio).
+  /// An app has one scanner: the mesh restarts it on its own schedule, which
+  /// would end your scan, and your scan would end the mesh's.
+  ///
+  /// ```dart
+  /// final sensor = await mesh.withBleScanPaused(() => findMySensor());
+  /// ```
+  ///
+  /// Meanwhile this phone finds no new peers; it stays discoverable, receives,
+  /// and sends to the peers it already knows. Discovery resumes when [action]
+  /// completes or throws — when the last one does, if calls overlap — so keep
+  /// it short. Without the Bluetooth transport, [action] simply runs.
+  Future<T> withBleScanPaused<T>(Future<T> Function() action) =>
+      _ble?.withScannerReleased(action) ?? action();
+
   BleTransport? get _ble {
     for (final t in _transports) {
       if (t is BleTransport) return t;
@@ -310,27 +361,37 @@ class MeshNetwork {
   /// tracking). [userName] travels inside messages only — sealed when a
   /// network key is set — never in Bluetooth advertisements.
   ///
+  /// Completes even when no radio could be brought up (Bluetooth off, a
+  /// permission denied): the mesh then runs without transports and picks
+  /// them up when they become available. Check [activeTransports] or follow
+  /// [onActiveTransportsChanged] to tell the user.
+  ///
+  /// Throws [StateError] when the app's platform setup makes a configured
+  /// transport unusable, with a message that names what to add: on iOS a
+  /// missing `NSBluetoothAlwaysUsageDescription` in Info.plist (iOS would
+  /// terminate the app at the first Bluetooth call), on Android a permission
+  /// the manifest does not declare for the device's Android version. A
+  /// developer mistake, not a runtime condition: it shows on the first run.
+  ///
   /// Calls are serialised with [stop]: overlapping calls cannot leave the
   /// radios half-started.
-  Future<void> start({
-    required String userId,
-    required String userName,
-    double? latitude,
-    double? longitude,
-  }) {
+  Future<void> start({required String userId, required String userName}) {
     if (userId.isEmpty) throw ArgumentError.value(userId, 'userId', 'Must not be empty');
     return _serial(() async {
       _checkNotDisposed();
       if (_running) return;
+      for (final t in _transports) {
+        final problem = switch (t) {
+          BleTransport() => await BleTransport.setupProblem(),
+          NearbyTransport() => await NearbyTransport.setupProblem(config.serviceName),
+          _ => null,
+        };
+        if (problem != null) throw StateError(problem);
+      }
       final started = <TransportType>[];
       for (final t in _transports) {
         try {
-          if (await t.start(
-            userId: userId,
-            userName: userName,
-            latitude: latitude,
-            longitude: longitude,
-          )) {
+          if (await t.start(userId: userId)) {
             started.add(t.type);
           }
         } catch (e) {
@@ -395,6 +456,13 @@ class MeshNetwork {
   // ---------------------------------------------------------------------------
 
   /// Sends a text message to everyone, or to [targetId] only.
+  ///
+  /// Like every send method: the message is stored, reported on [onMessage]
+  /// and offered to the peers in range, and the future completes after that
+  /// first round — which can take seconds over Bluetooth, so do not hold the
+  /// UI on it. Peers that come into range later still get the message until
+  /// its lifetime ends. Throws [StateError] while the mesh is not running and
+  /// [ArgumentError] for a payload over [MeshConfig.maxPayloadBytes].
   Future<MeshMessage> sendText(String text, {String? targetId}) => _router.send(
         type: MessageType.text,
         priority: MessagePriority.normal,
@@ -403,17 +471,19 @@ class MeshNetwork {
         targetId: targetId,
       );
 
-  /// Sends an SOS with the user's position and switches to the emergency
-  /// strategy. The SOS stays on other nodes until [cancelSos].
-  Future<MeshMessage> sendSos({required double latitude, required double longitude}) {
-    _checkCoordinates(latitude, longitude);
+  /// Sends an SOS and switches to the emergency strategy. Give the user's
+  /// position when one is known; an SOS without one still goes out (there is
+  /// rarely a GPS fix indoors or under rubble). The SOS stays on other nodes
+  /// until [cancelSos].
+  Future<MeshMessage> sendSos({double? latitude, double? longitude}) {
+    _checkPosition(latitude, longitude);
     return _router.sendSos(latitude, longitude);
   }
 
   /// Tells every node this user's SOS is over and restores the strategy
   /// that was active before [sendSos].
   Future<MeshMessage> cancelSos({double? latitude, double? longitude}) {
-    if (latitude != null && longitude != null) _checkCoordinates(latitude, longitude);
+    _checkPosition(latitude, longitude);
     return _router.cancelSos(latitude: latitude, longitude: longitude);
   }
 
@@ -448,11 +518,16 @@ class MeshNetwork {
     required double latitude,
     required double longitude,
   }) {
-    _checkCoordinates(latitude, longitude);
+    _checkPosition(latitude, longitude);
     return _router.broadcastLocation(latitude, longitude);
   }
 
-  static void _checkCoordinates(double latitude, double longitude) {
+  /// A position is both coordinates, in range — or neither.
+  static void _checkPosition(double? latitude, double? longitude) {
+    if (latitude == null && longitude == null) return;
+    if (latitude == null || longitude == null) {
+      throw ArgumentError('Give both latitude and longitude, or neither');
+    }
     if (!(latitude.abs() <= 90) || !(longitude.abs() <= 180)) {
       throw ArgumentError('Invalid coordinates: $latitude, $longitude');
     }

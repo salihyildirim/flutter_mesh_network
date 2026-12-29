@@ -20,6 +20,9 @@ class _Pending {
   final MeshMessage message;
   final delivered = <String>{};
 
+  /// Reported on `MeshRouter.accepted` already.
+  bool announced = false;
+
   /// Whether a peer whose identity is known accepted it. Keys starting with
   /// `?` are peers a transport could not identify (see
   /// [MeshTransport.broadcast]); they may belong to another network.
@@ -38,6 +41,7 @@ class _Pending {
 /// - Nodes are keyed by user id. A BLE sighting only carries a token; the
 ///   owner of a token is learnt from the messages that user relays.
 class MeshRouter {
+  /// Creates a router over [transports]; nothing runs until [start].
   MeshRouter({
     required MeshConfig config,
     required List<MeshTransport> transports,
@@ -102,6 +106,7 @@ class MeshRouter {
   final _sosClock = <String, int>{};
 
   final _messageStream = StreamController<MeshMessage>.broadcast();
+  final _acceptedStream = StreamController<MeshMessage>.broadcast();
   final _nodeStream = StreamController<MeshNode>.broadcast();
   final _subscriptions = <StreamSubscription<Object?>>[];
   Timer? _retryTimer;
@@ -114,6 +119,15 @@ class MeshRouter {
   /// Messages this node received (addressed to it or to everyone) and the
   /// ones it sent itself.
   Stream<MeshMessage> get messages => _messageStream.stream;
+
+  /// This node's own messages, each when its first identified peer accepted
+  /// it.
+  Stream<MeshMessage> get accepted => _acceptedStream.stream;
+
+  /// Whether an identified peer has accepted the message this node carries
+  /// under [messageId].
+  bool isAccepted(String messageId) =>
+      _queue.any((p) => p.message.id == messageId && p.reached);
 
   /// Node discovery and update events.
   Stream<MeshNode> get nodes => _nodeStream.stream;
@@ -133,12 +147,15 @@ class MeshRouter {
   /// Messages no identified peer has accepted yet.
   int get pendingCount => _queue.where((p) => !p.reached).length;
 
+  /// The active transport strategy.
   TransportStrategy get strategy => _strategy;
 
   // ---------------------------------------------------------------------------
   // Lifecycle
   // ---------------------------------------------------------------------------
 
+  /// Starts routing as [userId]: restores known nodes and live messages from
+  /// the store and listens to the transports.
   Future<void> start(String userId, String userName) async {
     if (_disposed) throw StateError('MeshRouter was disposed');
     if (_running) return;
@@ -177,6 +194,7 @@ class MeshRouter {
         '${_queue.length} live messages)');
   }
 
+  /// Stops routing. Live messages stay in the store for the next [start].
   Future<void> stop() async {
     if (!_running) return;
     _running = false;
@@ -193,11 +211,13 @@ class MeshRouter {
     MeshLogger.mesh('Router stopped');
   }
 
+  /// Stops for good and closes the streams.
   Future<void> dispose() async {
     if (_disposed) return;
     await stop();
     _disposed = true;
     await _messageStream.close();
+    await _acceptedStream.close();
     await _nodeStream.close();
   }
 
@@ -205,12 +225,14 @@ class MeshRouter {
   // Strategy
   // ---------------------------------------------------------------------------
 
+  /// See `MeshNetwork.setStrategy`.
   void setStrategy(TransportStrategy strategy) {
     _strategy = strategy;
     if (_running) _armRetryTimer();
     MeshLogger.mesh('Strategy: ${strategy.name}');
   }
 
+  /// See `MeshNetwork.setBatteryLevel`.
   void setBatteryLevel(double level) {
     _batteryLevel = level.clamp(0.0, 1.0);
     if (_running) _armRetryTimer();
@@ -271,7 +293,7 @@ class MeshRouter {
   }
 
   /// Switches to the emergency strategy and floods an SOS.
-  Future<MeshMessage> sendSos(double latitude, double longitude) {
+  Future<MeshMessage> sendSos(double? latitude, double? longitude) {
     if (_strategy != TransportStrategy.emergency) {
       _preEmergencyStrategy = _strategy;
       setStrategy(TransportStrategy.emergency);
@@ -305,10 +327,7 @@ class MeshRouter {
   }
 
   /// Floods a location beacon (three hops: it is only of local interest).
-  Future<MeshMessage> broadcastLocation(double latitude, double longitude) async {
-    for (final t in _transports) {
-      if (t.isActive) await t.updateLocation(latitude, longitude);
-    }
+  Future<MeshMessage> broadcastLocation(double latitude, double longitude) {
     return send(
       type: MessageType.beacon,
       priority: MessagePriority.low,
@@ -398,11 +417,9 @@ class MeshRouter {
     final node = MeshNode(
       id: message.senderId,
       name: message.senderName,
-      role: previous?.role ?? NodeRole.volunteer,
       status: status,
       latitude: message.latitude ?? previous?.latitude,
       longitude: message.longitude ?? previous?.longitude,
-      batteryLevel: previous?.batteryLevel,
       connectionType: previous?.connectionType,
       lastSeen: previous != null && previous.lastSeen.isAfter(heard) ? previous.lastSeen : heard,
       signalStrength: previous?.signalStrength ?? 0,
@@ -443,11 +460,9 @@ class MeshRouter {
           MeshNode(
             id: owner,
             name: name,
-            role: previous?.role ?? NodeRole.volunteer,
             status: previous?.status ?? NodeStatus.active,
             latitude: previous?.latitude,
             longitude: previous?.longitude,
-            batteryLevel: previous?.batteryLevel,
             connectionType: sighting.transport,
             lastSeen: now,
             signalStrength: sighting.rssi ?? previous?.signalStrength ?? 0,
@@ -488,8 +503,17 @@ class MeshRouter {
   Future<void> _deliver(MeshMessage message) async {
     final pending = _Pending(message);
     await _offer(pending);
-    if (_running) _enqueue(pending);
+    if (_running) _announce(_enqueue(pending));
     _updateUrgency();
+  }
+
+  /// Reports one of this node's own messages once, when its first
+  /// identified peer has it. After the message is queued: a listener asking
+  /// [isAccepted] gets the same answer.
+  void _announce(_Pending pending) {
+    if (pending.announced || !pending.reached || pending.message.senderId != _userId) return;
+    pending.announced = true;
+    if (!_acceptedStream.isClosed) _acceptedStream.add(pending.message);
   }
 
   Future<void> _offer(_Pending pending) async {
@@ -503,26 +527,29 @@ class MeshRouter {
       batteryLevel: _batteryLevel,
       running: running,
     )) {
-      final transport = _transports.firstWhere((t) => t.type == type);
-      // One transport failing must not stop the others: an SOS gets every
-      // road it can.
-      try {
-        pending.delivered.addAll(
-            await transport.broadcast(pending.message, delivered: pending.delivered));
-      } catch (e) {
-        MeshLogger.error('Router', 'Broadcast failed on ${type.name} (${e.runtimeType})');
+      // Every running transport of the type: custom ones may share a type.
+      for (final transport in _transports.where((t) => t.type == type && t.isActive).toList()) {
+        // One transport failing must not stop the others: an SOS gets every
+        // road it can.
+        try {
+          pending.delivered.addAll(
+              await transport.broadcast(pending.message, delivered: pending.delivered));
+        } catch (e) {
+          MeshLogger.error('Router', 'Broadcast failed on ${type.name} (${e.runtimeType})');
+        }
       }
     }
   }
 
-  void _enqueue(_Pending pending) {
+  /// Returns the entry that stands for the message from now on.
+  _Pending _enqueue(_Pending pending) {
     final existing = _queue.where((p) => p.message.id == pending.message.id).firstOrNull;
     if (existing != null) {
       existing.delivered.addAll(pending.delivered);
-      return;
+      return existing;
     }
     _queue.add(pending);
-    if (_queue.length <= _maxQueued) return;
+    if (_queue.length <= _maxQueued) return pending;
     // Over capacity: drop what helps least — already reached, low priority,
     // expiring soonest.
     var worst = 0;
@@ -531,6 +558,7 @@ class MeshRouter {
     }
     MeshLogger.mesh('Queue full: dropping ${_queue[worst].message.type.name}');
     _queue.removeAt(worst);
+    return pending;
   }
 
   /// Lower ranks are dropped first.
@@ -581,6 +609,7 @@ class MeshRouter {
         for (final p in batch.take(_offerBudget)) {
           if (!_running) break;
           await _offer(p);
+          if (_running) _announce(p);
         }
       } while (_flushAgain && _running);
     } finally {

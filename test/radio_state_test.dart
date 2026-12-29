@@ -1,13 +1,16 @@
 // MeshNetwork.radioState against a stand-in Bluetooth stack: the adapter
 // state is reported, follows changes, and — the point of these tests — a
 // subscription can always be cancelled, even while the state never changes
-// (apps await the cancel when they reconfigure or shut down).
+// (apps await the cancel when they reconfigure or shut down). Also the
+// platform setup check that runs before Bluetooth is touched at all.
 
 import 'dart:async';
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_blue_plus_platform_interface/flutter_blue_plus_platform_interface.dart';
 import 'package:flutter_mesh_network/flutter_mesh_network.dart';
+import 'package:flutter_mesh_network/src/transport/ble_transport.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 final class _FakeBle extends FlutterBluePlusPlatform {
@@ -22,8 +25,14 @@ final class _FakeBle extends FlutterBluePlusPlatform {
     _changes.add(BmBluetoothAdapterState(adapterState: s));
   }
 
+  /// How often the Bluetooth stack was touched at all (every use starts here).
+  int supportChecks = 0;
+
   @override
-  Future<bool> isSupported(BmIsSupportedRequest request) async => supported;
+  Future<bool> isSupported(BmIsSupportedRequest request) async {
+    supportChecks++;
+    return supported;
+  }
 
   @override
   Future<BmBluetoothAdapterState> getAdapterState(BmBluetoothAdapterStateRequest request) async =>
@@ -49,6 +58,31 @@ final class _FakeBle extends FlutterBluePlusPlatform {
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+  const channel = MethodChannel('flutter_mesh_network/ble');
+  final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+
+  /// What the native setup check answers; `null` is a complete setup.
+  String? problem;
+  final nativeCalls = <String>[];
+
+  setUp(() {
+    problem = null;
+    nativeCalls.clear();
+    BleTransport.resetSetupCheck();
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      nativeCalls.add(call.method);
+      return switch (call.method) {
+        'setupProblem' => problem,
+        'requestPermissions' => true,
+        _ => null,
+      };
+    });
+  });
+
+  tearDown(() {
+    messenger.setMockMethodCallHandler(channel, null);
+    BleTransport.resetSetupCheck();
+  });
 
   test('reports the adapter state, follows changes and cancels while nothing changes', () async {
     final ble = _FakeBle();
@@ -83,6 +117,41 @@ void main() {
   test('no Bluetooth stack: reports unavailable and ends', () async {
     FlutterBluePlusPlatform.instance = _FakeBle(supported: false);
     expect(await MeshNetwork.radioState.toList(), [RadioState.unavailable]);
+  });
+
+  test('iOS without the Bluetooth usage description: start refuses, and Bluetooth is never touched',
+      () async {
+    final ble = _FakeBle();
+    FlutterBluePlusPlatform.instance = ble;
+    problem = 'Info.plist has no NSBluetoothAlwaysUsageDescription';
+    final saysWhy = throwsA(isA<StateError>()
+        .having((e) => e.message, 'message', contains('NSBluetoothAlwaysUsageDescription')));
+
+    final mesh = MeshNetwork(config: const MeshConfig(persistData: false));
+    addTearDown(mesh.dispose);
+    await expectLater(mesh.start(userId: 'me', userName: 'Me'), saysWhy);
+    expect(mesh.isRunning, isFalse);
+    await expectLater(MeshNetwork.requestPermissions(), saysWhy);
+    expect(await MeshNetwork.isBluetoothOn(), isFalse);
+    expect(await MeshNetwork.radioState.toList(), [RadioState.unavailable]);
+    expect(ble.supportChecks, 0, reason: 'iOS terminates the app at the first Bluetooth call');
+    expect(nativeCalls, ['setupProblem'], reason: 'asked once, and nothing else was started');
+  });
+
+  test('a complete setup lets Bluetooth be used and permissions be asked for', () async {
+    final ble = _FakeBle();
+    FlutterBluePlusPlatform.instance = ble;
+    expect(await BleTransport.setupProblem(), isNull);
+    expect(await MeshNetwork.requestPermissions(), isTrue);
+    expect(nativeCalls, ['setupProblem', 'requestPermissions']);
+    final states = <RadioState>[];
+    final sub = MeshNetwork.radioState.listen(states.add);
+    await pumpEventQueue();
+    ble.set(BmAdapterStateEnum.on); // the plugin caches the last state across tests
+    await pumpEventQueue();
+    expect(states.last, RadioState.on);
+    expect(ble.supportChecks, greaterThan(0));
+    await sub.cancel().timeout(const Duration(seconds: 2));
   });
 
   test('requestBluetoothOn asks only on Android (iOS cannot; a request there leaves an orphaned wait)',

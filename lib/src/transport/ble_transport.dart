@@ -248,12 +248,7 @@ class BleTransport implements MeshTransport {
   Stream<DeviceSighting> get devices => _devices.stream;
 
   @override
-  Future<bool> start({
-    required String userId,
-    required String userName,
-    double? latitude,
-    double? longitude,
-  }) async {
+  Future<bool> start({required String userId}) async {
     try {
       if (!await FlutterBluePlus.isSupported) {
         MeshLogger.ble('BLE not supported on this device');
@@ -278,6 +273,28 @@ class BleTransport implements MeshTransport {
     MeshLogger.ble('BLE active (scan: $_scanning, advertise: $_advertising)');
     return isActive;
   }
+
+  /// Why Bluetooth must not be touched in this app, or `null` when nothing
+  /// is known to be wrong. iOS terminates an app that uses CoreBluetooth
+  /// without a usage description in Info.plist, and the first
+  /// flutter_blue_plus call does use it — so the native side is asked before
+  /// any of them. Asked once: the answer cannot change while the app runs.
+  static Future<String?> setupProblem() => _setupProblem ??= _findSetupProblem();
+
+  static Future<String?>? _setupProblem;
+
+  static Future<String?> _findSetupProblem() async {
+    try {
+      return await _channel.invokeMethod<String>('setupProblem');
+    } catch (_) {
+      // No native side to ask (tests, desktop): nothing known to be wrong.
+      return null;
+    }
+  }
+
+  /// Forgets the cached [setupProblem] answer.
+  @visibleForTesting
+  static void resetSetupCheck() => _setupProblem = null;
 
   /// See `MeshNetwork.requestPermissions`.
   static Future<bool> requestPermissions({bool nearby = false}) async {
@@ -358,10 +375,6 @@ class BleTransport implements MeshTransport {
         }));
   }
 
-  @override
-  Future<void> updateLocation(double latitude, double longitude) async {
-    // Positions travel inside (sealable) messages, never in advertisements.
-  }
 
   @override
   void setUrgentDiscovery(bool urgent) {
@@ -376,6 +389,38 @@ class BleTransport implements MeshTransport {
     if (_deviceScan == enabled) return;
     _deviceScan = enabled;
     if (_wantScan) _performScan();
+  }
+
+  /// See `MeshNetwork.withBleScanPaused`.
+  Future<T> withScannerReleased<T>(Future<T> Function() action) async {
+    _scanHolds++;
+    try {
+      await (_scanRelease ??= _releaseScanner());
+      return await action();
+    } finally {
+      if (--_scanHolds == 0) {
+        _scanRelease = null;
+        if (_wantScan) _performScan();
+      }
+    }
+  }
+
+  /// Open [withScannerReleased] calls. While there is one, the scanner
+  /// belongs to the app: the mesh neither starts a scan nor stops one.
+  int _scanHolds = 0;
+  Future<void>? _scanRelease;
+
+  Future<void> _releaseScanner() async {
+    // A scan on its way up lands first: stopped under way, it would come up
+    // after the app has taken the scanner.
+    await _scanFlight;
+    if (!_wantScan) return; // not running: no scan of ours to stop
+    try {
+      await FlutterBluePlus.stopScan();
+    } catch (e) {
+      MeshLogger.error('BLE', 'Could not pause scan (${e.runtimeType})');
+    }
+    _scanning = false;
   }
 
   /// Toggles peer tracking: discovery of this network's peers runs without
@@ -436,9 +481,11 @@ class BleTransport implements MeshTransport {
     _inbound.clear();
     _holding.clear();
     _reportActivity();
-    try {
-      await FlutterBluePlus.stopScan();
-    } catch (_) {}
+    if (_scanHolds == 0) {
+      try {
+        await FlutterBluePlus.stopScan();
+      } catch (_) {}
+    }
     await _closeAllLinks();
     try {
       await _channel.invokeMethod<void>('stop');
@@ -522,7 +569,7 @@ class BleTransport implements MeshTransport {
       return Future.value(_scanning);
     }
     _scanStarting = true;
-    return _scanOnce().whenComplete(() {
+    return _scanFlight = _scanOnce().whenComplete(() {
       _scanStarting = false;
       if (_scanAgain) {
         _scanAgain = false;
@@ -533,10 +580,12 @@ class BleTransport implements MeshTransport {
 
   bool _scanStarting = false;
   bool _scanAgain = false;
+  Future<bool>? _scanFlight;
 
   Future<bool> _scanOnce() async {
-    // Radio work in progress: its finally re-arms discovery.
-    if (!_wantScan || _radioBusy > 0) return _scanning;
+    // Radio work in progress, or the app holds the scanner: whichever it is
+    // re-arms discovery when it ends.
+    if (!_wantScan || _radioBusy > 0 || _scanHolds > 0) return _scanning;
     final generation = _generation;
     _lastScanStart = _now();
     try {
@@ -560,7 +609,7 @@ class BleTransport implements MeshTransport {
       );
       // A radio job may have started while the old scan was stopping: a
       // scan running under its connect would make that connect crawl.
-      if (!_wantScan || _radioBusy > 0) return _scanning;
+      if (!_wantScan || _radioBusy > 0 || _scanHolds > 0) return _scanning;
       // Discovery normally uses cheap windows (Android). Sweeps, tracking
       // and undelivered traffic keep the radio open: a peer must be caught
       // the moment it appears, not at the next window. iOS always scans
@@ -674,10 +723,13 @@ class BleTransport implements MeshTransport {
     if (_apple) return action();
     _radioBusy++;
     _scanRestart?.cancel();
-    try {
-      await FlutterBluePlus.stopScan();
-    } catch (e) {
-      MeshLogger.error('BLE', 'Could not pause scan (${e.runtimeType})');
+    // While the app holds the scanner, a scan that runs is the app's own.
+    if (_scanHolds == 0) {
+      try {
+        await FlutterBluePlus.stopScan();
+      } catch (e) {
+        MeshLogger.error('BLE', 'Could not pause scan (${e.runtimeType})');
+      }
     }
     try {
       return await action();
@@ -748,7 +800,12 @@ class BleTransport implements MeshTransport {
       try {
         // flutter_blue_plus negotiates the MTU right after connecting
         // (Android); iOS reports the negotiated value itself.
-        await device.connect(license: License.nonprofit, timeout: _connectTimeout, mtu: 247);
+        await device.connect(
+          // A declaration to flutter_blue_plus, made on the app's behalf.
+          license: _config.commercialBleLicense ? License.commercial : License.nonprofit,
+          timeout: _connectTimeout,
+          mtu: 247,
+        );
       } catch (_) {
         // A failed MTU request (Android) can leave the link up: no orphans.
         await _disconnect(device);
@@ -1199,6 +1256,7 @@ class BleTransport implements MeshTransport {
 
 /// Which way BLE works on this phone right now.
 class BleStatus {
+  /// Creates a status snapshot.
   const BleStatus({
     required this.discoverable,
     required this.discovering,

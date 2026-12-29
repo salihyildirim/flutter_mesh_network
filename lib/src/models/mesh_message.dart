@@ -66,6 +66,8 @@ class MeshMessage {
   /// Ids of nodes that have already processed this copy, sender first.
   final List<String> visitedNodes;
 
+  /// Creates a message. Apps do not build messages themselves: they come out
+  /// of `MeshNetwork.sendText`, `sendSos`, `sendCommand` and `onMessage`.
   const MeshMessage({
     required this.id,
     required this.senderId,

@@ -5,7 +5,10 @@
 // over a link an iPhone holds, iOS holding links, scan pauses, Location off.
 
 
+import 'dart:async';
+
 import 'package:flutter/services.dart';
+import 'package:flutter_blue_plus/flutter_blue_plus.dart' show FlutterBluePlus;
 import 'package:flutter_blue_plus_platform_interface/flutter_blue_plus_platform_interface.dart';
 import 'package:flutter_mesh_network/flutter_mesh_network.dart';
 import 'package:flutter_mesh_network/src/protocol/peer_token.dart';
@@ -63,7 +66,7 @@ void main() {
     final c = config ?? _config;
     final t = BleTransport(c, MeshCodec(c), _tokens, apple: apple, clock: () => now);
     transports.add(t);
-    await t.start(userId: 'me', userName: 'Me');
+    await t.start(userId: 'me');
     return t;
   }
 
@@ -658,7 +661,7 @@ void main() {
     final t = BleTransport(_config, MeshCodec(_config), _tokens,
         clock: () => now = now.add(const Duration(milliseconds: 1)));
     transports.add(t);
-    await t.start(userId: 'me', userName: 'Me');
+    await t.start(userId: 'me');
     final peers = [for (var i = 0; i < 6; i++) phone()];
     for (final (i, p) in peers.indexed) {
       advertiseAndroid(p, 'p$i');
@@ -693,7 +696,7 @@ void main() {
     }
 
     final silent = quick();
-    await silent.start(userId: 'me', userName: 'Me'); // the native start answers, then nothing
+    await silent.start(userId: 'me'); // the native start answers, then nothing
     expect(silent.status.advertiseFailed, isFalse, reason: 'still starting');
     await eventually(() => silent.status.advertiseFailed, what: 'deadline passed');
     expect(silent.peripheralRetryPending, isTrue);
@@ -701,10 +704,103 @@ void main() {
     transports.remove(silent);
 
     final fine = quick();
-    await fine.start(userId: 'me', userName: 'Me');
+    await fine.start(userId: 'me');
     await fromNative('onPeripheralState', {'advertising': true, 'serving': true});
     await Future<void>.delayed(const Duration(milliseconds: 120));
     expect(fine.status.advertiseFailed, isFalse);
     expect(fine.status.discoverable, isTrue);
+  });
+
+  group('the app takes the scanner (withScannerReleased)', () {
+    test('the mesh neither starts nor stops a scan meanwhile, still sends, and resumes afterwards',
+        () async {
+      final t = await started(config: _fast);
+      await fromNative('onPeripheralState', {'advertising': true, 'serving': true});
+      final a = phone();
+      advertiseAndroid(a, 'a');
+      await settle();
+      expect(t.status.discovering, isTrue);
+
+      final appDone = Completer<void>();
+      var entered = false;
+      final result = t.withScannerReleased(() async {
+        entered = true;
+        await appDone.future;
+        return 7;
+      });
+      await eventually(() => entered, what: 'the app got the scanner');
+      expect(fbp.scanning, isFalse, reason: 'the mesh scan is stopped before the app runs');
+      expect(t.status.discovering, isFalse, reason: 'the status says so');
+      expect(t.status.discoverable, isTrue, reason: 'others still reach this phone');
+
+      await FlutterBluePlus.startScan(); // the app looks for its own device
+      final starts = fbp.scanStarts.length;
+      final stops = fbp.scanStops;
+      now = now.add(const Duration(seconds: 10)); // past the scan-start spacing
+      await Future<void>.delayed(const Duration(milliseconds: 250)); // several housekeeping ticks
+      expect(await t.broadcast(message('x')), {_tokens.of('a')},
+          reason: 'known peers are still written to');
+      expect(fbp.scanStarts, hasLength(starts), reason: 'no mesh scan under the app\'s');
+      expect(fbp.scanStops, stops, reason: 'the app\'s scan is not the mesh\'s to stop');
+      expect(fbp.scanning, isTrue);
+
+      await FlutterBluePlus.stopScan();
+      appDone.complete();
+      expect(await result, 7);
+      await eventually(() => fbp.scanning && t.status.discovering, what: 'discovery resumes');
+    });
+
+    test('overlapping holds: discovery resumes when the last ends, also after an error', () async {
+      final t = await started();
+      final first = Completer<void>();
+      final a = t.withScannerReleased(() => first.future);
+      await expectLater(
+          t.withScannerReleased<void>(() async => throw StateError('the app failed')),
+          throwsStateError);
+      await settle();
+      expect(fbp.scanning, isFalse, reason: 'the first hold is still open');
+      now = now.add(const Duration(seconds: 10));
+      first.complete();
+      await a;
+      await eventually(() => fbp.scanning, what: 'discovery resumes');
+    });
+
+    test('stop() during a hold leaves the app\'s scan running; nothing restarts afterwards',
+        () async {
+      final t = await started();
+      final appDone = Completer<void>();
+      final hold = t.withScannerReleased(() => appDone.future);
+      await settle();
+      await FlutterBluePlus.startScan();
+      await t.stop();
+      expect(fbp.scanning, isTrue, reason: 'the app\'s scan');
+      final starts = fbp.scanStarts.length;
+      appDone.complete();
+      await hold;
+      await settle();
+      expect(fbp.scanStarts, hasLength(starts), reason: 'a stopped mesh does not scan');
+      await FlutterBluePlus.stopScan();
+    });
+
+    test('on a mesh that is not running it only runs the action', () async {
+      final t = BleTransport(_config, MeshCodec(_config), _tokens, clock: () => now);
+      transports.add(t);
+      expect(await t.withScannerReleased(() async => 1), 1);
+      expect(fbp.scanStarts, isEmpty);
+      expect(fbp.scanStops, 0);
+    });
+
+    test('a mesh started during a hold begins discovery when the hold ends', () async {
+      final t = BleTransport(_config, MeshCodec(_config), _tokens, clock: () => now);
+      transports.add(t);
+      final appDone = Completer<void>();
+      final hold = t.withScannerReleased(() => appDone.future);
+      await t.start(userId: 'me');
+      await settle();
+      expect(fbp.scanStarts, isEmpty);
+      appDone.complete();
+      await hold;
+      await eventually(() => fbp.scanning, what: 'discovery starts');
+    });
   });
 }

@@ -19,6 +19,9 @@ import io.flutter.plugin.common.PluginRegistry
  *     fine location below).
  *   - `flutter_mesh_network/nearby` → [WifiAwareHandler], created on first
  *     use so apps that do not enable the nearby transport pay nothing.
+ *
+ * Both answer `setupProblem`: what the app's manifest lacks, in words a
+ * developer can act on.
  */
 class FlutterMeshNetworkPlugin : FlutterPlugin, ActivityAware,
     PluginRegistry.RequestPermissionsResultListener {
@@ -50,21 +53,27 @@ class FlutterMeshNetworkPlugin : FlutterPlugin, ActivityAware,
         }
 
         nearbyChannel = MethodChannel(binding.binaryMessenger, "flutter_mesh_network/nearby").also {
-            it.setMethodCallHandler { call, result -> nearby(it).onMethodCall(call, result) }
+            it.setMethodCallHandler { call, result ->
+                if (call.method == "setupProblem") {
+                    result.success(setupProblem(wifiAwareManifestPermissions(), "the nearby transport (Wi-Fi Aware)"))
+                } else {
+                    nearby(it).onMethodCall(call, result)
+                }
+            }
         }
     }
 
     private fun onBleCall(handler: BlePeripheralHandler, call: MethodCall, result: MethodChannel.Result) {
-        if (call.method == "requestPermissions") {
-            requestPermissions(call.argument<Boolean>("nearby") == true, result)
+        when (call.method) {
+            "requestPermissions" -> requestPermissions(call.argument<Boolean>("nearby") == true, result)
+            "setupProblem" -> result.success(setupProblem(bluetoothManifestPermissions(), "Bluetooth"))
+            else -> handler.onMethodCall(call, result)
         }
-        else handler.onMethodCall(call, result)
     }
 
     private fun nearby(channel: MethodChannel): WifiAwareHandler =
         wifiAware ?: WifiAwareHandler(context!!).also {
             it.setMethodChannel(channel)
-            it.setActivity(activityBinding?.activity)
             wifiAware = it
         }
 
@@ -80,6 +89,61 @@ class FlutterMeshNetworkPlugin : FlutterPlugin, ActivityAware,
         pendingPermissions?.success(false)
         pendingPermissions = null
         context = null
+    }
+
+    // =========================================================================
+    // Setup check
+    // =========================================================================
+
+    /** What Bluetooth needs declared in the manifest on this Android version. */
+    private fun bluetoothManifestPermissions(): List<String> =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            listOf(
+                Manifest.permission.BLUETOOTH_SCAN,
+                Manifest.permission.BLUETOOTH_ADVERTISE,
+                Manifest.permission.BLUETOOTH_CONNECT
+            )
+        } else {
+            listOf(
+                Manifest.permission.BLUETOOTH,
+                Manifest.permission.BLUETOOTH_ADMIN,
+                Manifest.permission.ACCESS_FINE_LOCATION // scans find nothing without it there
+            )
+        }
+
+    /** What Wi-Fi Aware needs declared in the manifest on this Android version. */
+    private fun wifiAwareManifestPermissions(): List<String> = listOf(
+        Manifest.permission.ACCESS_WIFI_STATE,
+        Manifest.permission.CHANGE_WIFI_STATE,
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            Manifest.permission.NEARBY_WIFI_DEVICES
+        } else {
+            Manifest.permission.ACCESS_FINE_LOCATION
+        }
+    )
+
+    /**
+     * Names the permissions of [needed] that the app's manifest does not
+     * declare for this Android version, or returns null when none is missing.
+     * An undeclared permission can never be granted — the runtime request just
+     * answers "denied" — so this is said in words instead.
+     */
+    private fun setupProblem(needed: List<String>, what: String): String? {
+        val ctx = context ?: return null
+        val declared = try {
+            @Suppress("DEPRECATION")
+            ctx.packageManager.getPackageInfo(ctx.packageName, PackageManager.GET_PERMISSIONS)
+                .requestedPermissions?.toSet() ?: emptySet()
+        } catch (e: Exception) {
+            return null // cannot tell: do not stand in the way
+        }
+        val missing = needed.filter { it !in declared }
+        if (missing.isEmpty()) return null
+        return "AndroidManifest.xml does not declare " +
+            missing.joinToString(" ") { "<uses-permission android:name=\"$it\" />" } +
+            ", which $what needs on Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT}). " +
+            "Add it to android/app/src/main/AndroidManifest.xml (see \"Android setup\" in the " +
+            "flutter_mesh_network README)."
     }
 
     // =========================================================================
@@ -156,13 +220,11 @@ class FlutterMeshNetworkPlugin : FlutterPlugin, ActivityAware,
     private fun attach(binding: ActivityPluginBinding) {
         activityBinding = binding
         binding.addRequestPermissionsResultListener(this)
-        wifiAware?.setActivity(binding.activity)
     }
 
     private fun detach() {
         activityBinding?.removeRequestPermissionsResultListener(this)
         activityBinding = null
-        wifiAware?.setActivity(null)
         // The dialog cannot answer any more; do not leave Dart waiting.
         pendingPermissions?.success(false)
         pendingPermissions = null

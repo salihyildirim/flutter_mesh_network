@@ -13,13 +13,27 @@ import 'transport.dart';
 
 /// Wi-Fi Aware (Android) / MultipeerConnectivity (iOS) transport.
 ///
-/// Only links devices of the same platform; opt in through
-/// [MeshConfig.transports]. Frames travel base64-encoded over the native
-/// string channel, so sealing and validation are the same as on BLE.
+/// Experimental: only links devices of the same platform and has not been
+/// verified on physical devices; opt in through [MeshConfig.transports].
+/// Frames travel base64-encoded over the native string channel, so sealing
+/// and validation are the same as on BLE.
 class NearbyTransport implements MeshTransport {
+  /// Creates the transport; nothing runs until [start].
   NearbyTransport(this._config, this._codec);
 
   static const _channel = MethodChannel('flutter_mesh_network/nearby');
+
+  /// What the app's platform setup lacks for this transport under
+  /// [serviceName] (Android: manifest permissions; iOS: the Bonjour service
+  /// declaration in Info.plist), or `null` when nothing is known to be wrong.
+  static Future<String?> setupProblem(String serviceName) async {
+    try {
+      return await _channel.invokeMethod<String>('setupProblem', {'serviceName': serviceName});
+    } catch (_) {
+      // No native side to ask (tests, desktop): nothing known to be wrong.
+      return null;
+    }
+  }
 
   final MeshConfig _config;
   final MeshCodec _codec;
@@ -67,12 +81,7 @@ class NearbyTransport implements MeshTransport {
   Stream<PeerSighting> get sightings => _sightings.stream;
 
   @override
-  Future<bool> start({
-    required String userId,
-    required String userName,
-    double? latitude,
-    double? longitude,
-  }) async {
+  Future<bool> start({required String userId}) async {
     try {
       if (await _channel.invokeMethod<bool>(
               'isAvailable', {'logging': MeshLogger.enabled}) !=
@@ -127,31 +136,16 @@ class NearbyTransport implements MeshTransport {
   }
 
   @override
-  Future<void> updateLocation(double latitude, double longitude) async {
-    // Positions travel inside (sealable) messages, never in discovery data.
-  }
-
-  @override
   void setUrgentDiscovery(bool urgent) {
     // Wi-Fi Aware / MPC discovery is not duty-cycled by this layer.
-  }
-
-  /// Distance to [peerId] via Wi-Fi RTT (Android only), in metres, or
-  /// `null` when unsupported or unavailable.
-  Future<double?> measureDistance(String peerId) async {
-    try {
-      final mm = await _channel.invokeMethod<int>('measureDistance', {'peerId': peerId});
-      return mm != null && mm > 0 ? mm / 1000.0 : null;
-    } catch (_) {
-      return null;
-    }
   }
 
   @override
   Future<void> stop() async {
     try {
-      if (_publishing) await _channel.invokeMethod<void>('stopPublish');
-      if (_subscribing) await _channel.invokeMethod<void>('stopSubscribe');
+      // Discovery, sessions and peers: nothing may answer or reconnect
+      // once the mesh is stopped.
+      await _channel.invokeMethod<void>('stop');
     } catch (_) {}
     _publishing = false;
     _subscribing = false;
@@ -190,10 +184,10 @@ class NearbyTransport implements MeshTransport {
           MeshLogger.nearby('Rejected a malformed message');
         }
       case 'onAvailabilityChanged':
-        if (args != true) {
-          _publishing = false;
-          _subscribing = false;
-        }
+        // The radio went away (false), or came back and the native side
+        // took discovery up again (true).
+        _publishing = args == true;
+        _subscribing = args == true;
     }
   }
 }

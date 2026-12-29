@@ -1,15 +1,20 @@
 package com.fluttermeshnetwork.flutter_mesh_network
 
-import android.app.Activity
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
-import android.net.wifi.aware.*
-import android.net.wifi.rtt.RangingRequest
-import android.net.wifi.rtt.RangingResult
-import android.net.wifi.rtt.RangingResultCallback
-import android.net.wifi.rtt.WifiRttManager
+import android.content.pm.PackageManager
+import android.net.wifi.aware.AttachCallback
+import android.net.wifi.aware.DiscoverySession
+import android.net.wifi.aware.DiscoverySessionCallback
+import android.net.wifi.aware.PeerHandle
+import android.net.wifi.aware.PublishConfig
+import android.net.wifi.aware.PublishDiscoverySession
+import android.net.wifi.aware.SubscribeConfig
+import android.net.wifi.aware.SubscribeDiscoverySession
+import android.net.wifi.aware.WifiAwareManager
+import android.net.wifi.aware.WifiAwareSession
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
@@ -19,12 +24,17 @@ import io.flutter.plugin.common.MethodChannel
 import java.nio.charset.StandardCharsets
 
 /**
- * Handles Wi-Fi Aware (NAN) publish, subscribe, messaging, and RTT ranging.
+ * Wi-Fi Aware (NAN) discovery and messaging: the Android side of the opt-in
+ * `TransportType.nearby`. Experimental — not verified on physical devices.
  *
  * Channel: `flutter_mesh_network/nearby`
  *
- * Service info format: "MSH2|userId" (names and positions travel inside
- * sealable mesh messages, never in clear-text discovery data).
+ * Discovery data is "MSH2|userId"; names and positions travel inside
+ * (sealable) mesh messages, never in clear-text discovery data. A frame goes
+ * out as one NAN message of at most 255 bytes, or as numbered chunks.
+ *
+ * Everything here runs on the main thread: method calls, framework callbacks
+ * (they are given [mainHandler]) and the availability broadcast.
  */
 class WifiAwareHandler(private val context: Context) {
 
@@ -33,51 +43,63 @@ class WifiAwareHandler(private val context: Context) {
         private const val MAX_NAN_MESSAGE_SIZE = 255
         private const val CHUNK_HEADER_OVERHEAD = 40
         private const val CHUNK_SEND_DELAY_MS = 50L
-        private const val SERVICE_INFO_PREFIX = "MSH2"
+        private const val SERVICE_INFO_PREFIX = "MSH2|"
+        private const val PING_PREFIX = "PING|"
         private const val SEND_TIMEOUT_MS = 10_000L
         private const val MAX_CHUNK_ENTRIES = 32
         private const val MAX_TOTAL_PARTS = 512
         private const val MAX_ASSEMBLED_CHARS = 131_072
-        private const val MAX_PENDING = 50
         private const val PEER_TIMEOUT_MS = 5 * 60_000L
     }
 
+    /** A peer and the discovery session its handle belongs to: a handle is
+     *  only valid in the session that produced it. */
+    private class Peer(val handle: PeerHandle, val session: DiscoverySession, var lastHeard: Long)
+
     private val mainHandler = Handler(Looper.getMainLooper())
     private var methodChannel: MethodChannel? = null
-    private var activity: Activity? = null
 
-    // Wi-Fi Aware state
-    private var wifiAwareManager: WifiAwareManager? = null
+    private val wifiAwareManager =
+        context.getSystemService(Context.WIFI_AWARE_SERVICE) as? WifiAwareManager
     private var wifiAwareSession: WifiAwareSession? = null
     private var publishSession: PublishDiscoverySession? = null
     private var subscribeSession: SubscribeDiscoverySession? = null
 
-    // Peer tracking: peerId -> PeerHandle
-    private val peerHandles = mutableMapOf<String, PeerHandle>()
-    // Reverse mapping: PeerHandle hashCode -> peerId
+    private val peers = mutableMapOf<String, Peer>()
     private val peerIdByHandle = mutableMapOf<Int, String>()
-    // Peer info cache
-    private val peerInfo = mutableMapOf<String, MutableMap<String, Any>>()
 
-    // Cached publish config (for re-attach after availability restore)
-    private var cachedServiceName: String? = null
-    private var cachedUserId: String? = null
+    // What to publish and subscribe to again when Wi-Fi Aware comes back.
+    // Null while stopped: nothing may come back to life then.
+    private var serviceName: String? = null
+    private var userId: String? = null
 
-    // Message chunking: key -> accumulated data
+    // Chunk assembly: "peer:message" -> text received so far.
     private val incomingChunks = mutableMapOf<String, StringBuilder>()
-
-    // Messages queued while no session is available (bounded)
-    private val pendingMessages = mutableListOf<Pair<String, ByteArray>>()
-
-    // The discovery session that produced each PeerHandle: a handle is only
-    // valid in that session.
-    private val peerSessions = mutableMapOf<String, DiscoverySession>()
 
     // Outstanding sends by NAN message id, completed from the session callbacks.
     private val pendingSends = mutableMapOf<Int, (Boolean) -> Unit>()
+    private var lastMessageId = 0
+    private var lastChunkedMessage = 0
 
-    /** Framework callbacks run on the main looper: an exception there (e.g. a
-     *  SecurityException without NEARBY_WIFI_DEVICES) must not kill the app. */
+    private var availabilityReceiver: BroadcastReceiver? = null
+
+    /** Set from Dart (MeshConfig.enableLogging). Logs never carry payloads or names. */
+    var logging = false
+
+    init {
+        registerAvailabilityReceiver()
+    }
+
+    fun setMethodChannel(channel: MethodChannel) {
+        methodChannel = channel
+    }
+
+    private fun log(message: String) {
+        if (logging) Log.d(TAG, message)
+    }
+
+    /** A framework call that throws (e.g. a SecurityException without the
+     *  nearby-devices permission) must not take the app down. */
     private inline fun safely(block: () -> Unit): Boolean =
         try {
             block()
@@ -87,33 +109,6 @@ class WifiAwareHandler(private val context: Context) {
             false
         }
 
-    // Availability receiver
-    private var availabilityReceiver: BroadcastReceiver? = null
-    private var isReceiverRegistered = false
-
-    init {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            wifiAwareManager =
-                context.getSystemService(Context.WIFI_AWARE_SERVICE) as? WifiAwareManager
-        }
-        registerAvailabilityReceiver()
-    }
-
-    fun setMethodChannel(channel: MethodChannel) {
-        methodChannel = channel
-    }
-
-    fun setActivity(act: Activity?) {
-        activity = act
-    }
-
-    /** Set from Dart (MeshConfig.enableLogging). Logs never carry payloads or names. */
-    var logging = false
-
-    private fun log(message: String) {
-        if (logging) Log.d(TAG, message)
-    }
-
     // =========================================================================
     // MethodCall dispatch
     // =========================================================================
@@ -122,50 +117,31 @@ class WifiAwareHandler(private val context: Context) {
         when (call.method) {
             "isAvailable" -> {
                 logging = call.argument<Boolean>("logging") == true
-                result.success(isWifiAwareAvailable())
+                result.success(isAvailable())
             }
 
             "publish" -> {
-                val serviceName = call.argument<String>("serviceName") ?: "_mshmesh._tcp"
-                val userId = call.argument<String>("userId") ?: ""
-                startPublish(serviceName, userId, result)
+                serviceName = call.argument<String>("serviceName")
+                userId = call.argument<String>("userId")
+                withSession(result) { session -> publish(session) }
             }
 
             "subscribe" -> {
-                val serviceName = call.argument<String>("serviceName") ?: "_mshmesh._tcp"
-                startSubscribe(serviceName, result)
+                serviceName = call.argument<String>("serviceName")
+                withSession(result) { session -> subscribe(session) }
             }
 
-            "sendMessage" -> {
-                val peerId = call.argument<String>("peerId") ?: ""
-                val data = call.argument<String>("data") ?: ""
-                sendMessageToPeer(peerId, data, result)
-            }
+            "sendMessage" -> send(
+                call.argument<String>("peerId") ?: "",
+                call.argument<String>("data") ?: "",
+                result
+            )
 
-            "measureDistance" -> {
-                val peerId = call.argument<String>("peerId") ?: ""
-                measureDistance(peerId, result)
-            }
+            "getPeers" -> result.success(peers.keys.map { mapOf("id" to it) })
 
-            "stopPublish" -> {
-                publishSession?.close()
-                publishSession = null
-                log("Publish stopped")
-                result.success(true)
-            }
-
-            "stopSubscribe" -> {
-                subscribeSession?.close()
-                subscribeSession = null
-                log("Subscribe stopped")
-                result.success(true)
-            }
-
-            "updateLocation" -> result.success(true) // positions travel inside messages
-
-            "getPeers" -> {
-                prunePeers()
-                result.success(peerInfo.keys.map { mapOf("id" to it) })
+            "stop" -> {
+                stop()
+                result.success(null)
             }
 
             else -> result.notImplemented()
@@ -176,204 +152,141 @@ class WifiAwareHandler(private val context: Context) {
     // Availability
     // =========================================================================
 
-    private fun isWifiAwareAvailable(): Boolean {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return false
-        val manager = wifiAwareManager ?: return false
-        return context.packageManager.hasSystemFeature("android.hardware.wifi.aware")
-                && manager.isAvailable
-    }
+    private fun isAvailable(): Boolean =
+        context.packageManager.hasSystemFeature(PackageManager.FEATURE_WIFI_AWARE) &&
+            isManagerAvailable()
+
+    private fun isManagerAvailable(): Boolean =
+        try {
+            wifiAwareManager?.isAvailable == true
+        } catch (e: SecurityException) {
+            false // ACCESS_WIFI_STATE is not declared
+        }
 
     private fun registerAvailabilityReceiver() {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
         if (wifiAwareManager == null) return
-
-        availabilityReceiver = object : BroadcastReceiver() {
+        val receiver = object : BroadcastReceiver() {
             override fun onReceive(ctx: Context, intent: Intent) {
                 if (intent.action != WifiAwareManager.ACTION_WIFI_AWARE_STATE_CHANGED) return
-
-                val available = wifiAwareManager?.isAvailable == true
+                val available = isManagerAvailable()
                 log("Wi-Fi Aware availability changed: $available")
-
-                mainHandler.post {
-                    methodChannel?.invokeMethod("onAvailabilityChanged", available)
-                }
-
-                if (available && wifiAwareSession == null && cachedServiceName != null) {
-                    log("Re-attaching after availability restore")
-                    reattachSession()
-                }
-
                 if (!available) {
-                    wifiAwareSession = null
-                    publishSession = null
-                    subscribeSession = null
-                    peerHandles.clear()
-                    peerIdByHandle.clear()
+                    // The system has ended every session; their handles are void.
+                    dropSessions()
+                    methodChannel?.invokeMethod("onAvailabilityChanged", false)
+                } else if (wifiAwareSession == null && serviceName != null) {
+                    resume()
                 }
             }
         }
-
         val filter = IntentFilter(WifiAwareManager.ACTION_WIFI_AWARE_STATE_CHANGED)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            context.registerReceiver(availabilityReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
+            context.registerReceiver(receiver, filter, Context.RECEIVER_NOT_EXPORTED)
         } else {
-            context.registerReceiver(availabilityReceiver, filter)
+            context.registerReceiver(receiver, filter)
         }
-        isReceiverRegistered = true
+        availabilityReceiver = receiver
     }
 
-    // =========================================================================
-    // Session management
-    // =========================================================================
-
-    private fun attachAndRun(onAttached: (WifiAwareSession) -> Unit, onFailed: () -> Unit) {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) {
-            onFailed()
-            return
-        }
-
-        wifiAwareSession?.let {
-            onAttached(it)
-            return
-        }
-
-        wifiAwareManager?.attach(object : AttachCallback() {
-            override fun onAttached(session: WifiAwareSession) {
-                log("Wi-Fi Aware session attached")
-                wifiAwareSession = session
-                onAttached(session)
-            }
-
-            override fun onAttachFailed() {
-                log("Wi-Fi Aware attach failed")
-                wifiAwareSession = null
-                onFailed()
-            }
-
-            override fun onAwareSessionTerminated() {
-                log("Wi-Fi Aware session terminated")
-                wifiAwareSession = null
-                publishSession = null
-                subscribeSession = null
-            }
-        }, mainHandler)
-    }
-
-    private fun reattachSession() {
-        val serviceName = cachedServiceName ?: return
-        val userId = cachedUserId ?: return
-
-        attachAndRun(
+    /** Publishes and subscribes again after Wi-Fi Aware came back. */
+    private fun resume() {
+        log("Re-attaching after availability restore")
+        attach(
             onAttached = { session ->
-                safely { doPublish(session, serviceName, userId) }
-                safely { doSubscribe(session, serviceName) }
+                val up = safely { publish(session) } or safely { subscribe(session) }
+                methodChannel?.invokeMethod("onAvailabilityChanged", up)
             },
             onFailed = { log("Re-attach failed") }
         )
     }
 
     // =========================================================================
-    // Publish
+    // Sessions
     // =========================================================================
 
-    private fun startPublish(serviceName: String, userId: String, result: MethodChannel.Result) {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) {
-            result.success(false)
-            return
-        }
-
-        cachedServiceName = serviceName
-        cachedUserId = userId
-
-        attachAndRun(
-            onAttached = { session -> result.success(safely { doPublish(session, serviceName, userId) }) },
+    /** Runs [block] with the attached session and answers whether it went through. */
+    private fun withSession(result: MethodChannel.Result, block: (WifiAwareSession) -> Unit) {
+        attach(
+            onAttached = { session -> result.success(safely { block(session) }) },
             onFailed = { result.success(false) }
         )
     }
 
-    private fun doPublish(session: WifiAwareSession, serviceName: String, userId: String) {
-        val serviceInfo = buildServiceInfo(userId)
+    private fun attach(onAttached: (WifiAwareSession) -> Unit, onFailed: () -> Unit) {
+        wifiAwareSession?.let {
+            onAttached(it)
+            return
+        }
+        val manager = wifiAwareManager
+        if (manager == null) {
+            onFailed()
+            return
+        }
+        val requested = safely {
+            manager.attach(object : AttachCallback() {
+                override fun onAttached(session: WifiAwareSession) {
+                    log("Wi-Fi Aware session attached")
+                    wifiAwareSession = session
+                    onAttached(session)
+                }
 
+                override fun onAttachFailed() {
+                    log("Wi-Fi Aware attach failed")
+                    onFailed()
+                }
+
+                override fun onAwareSessionTerminated() {
+                    log("Wi-Fi Aware session terminated")
+                    dropSessions()
+                }
+            }, mainHandler)
+        }
+        if (!requested) onFailed()
+    }
+
+    private fun publish(session: WifiAwareSession) {
+        val name = serviceName ?: return
+        val info = (SERVICE_INFO_PREFIX + (userId ?: "")).toByteArray(StandardCharsets.UTF_8)
         val config = PublishConfig.Builder()
-            .setServiceName(serviceName)
+            .setServiceName(name)
             .setPublishType(PublishConfig.PUBLISH_TYPE_UNSOLICITED)
-            .setServiceSpecificInfo(serviceInfo)
+            .setServiceSpecificInfo(info.copyOf(minOf(info.size, MAX_NAN_MESSAGE_SIZE)))
             .setTerminateNotificationEnabled(true)
             .build()
 
         session.publish(config, object : DiscoverySessionCallback() {
             override fun onPublishStarted(session: PublishDiscoverySession) {
-                log("Publish started: $serviceName")
+                log("Publish started")
                 publishSession = session
-                processPendingMessages()
             }
 
             override fun onMessageReceived(peerHandle: PeerHandle, message: ByteArray) {
-                handleIncomingMessage(peerHandle, message, publishSession)
+                publishSession?.let { receive(peerHandle, message, it) }
             }
 
-            override fun onMessageSendSucceeded(msgId: Int) = completeSend(msgId, true)
+            override fun onMessageSendSucceeded(messageId: Int) = completeSend(messageId, true)
 
-            override fun onMessageSendFailed(msgId: Int) = completeSend(msgId, false)
+            override fun onMessageSendFailed(messageId: Int) = completeSend(messageId, false)
 
             override fun onSessionTerminated() {
                 log("Publish session terminated")
+                publishSession?.let { forgetPeersOf(it) }
                 publishSession = null
             }
         }, mainHandler)
     }
 
-    private fun buildServiceInfo(userId: String): ByteArray {
-        val bytes = "$SERVICE_INFO_PREFIX|$userId".toByteArray(StandardCharsets.UTF_8)
-        return if (bytes.size > MAX_NAN_MESSAGE_SIZE) bytes.copyOf(MAX_NAN_MESSAGE_SIZE) else bytes
-    }
-
-    private fun updatePublishServiceInfo() {
-        val userId = cachedUserId ?: return
-        val session = publishSession ?: return
-
-        val serviceInfo = buildServiceInfo(userId)
-        val config = PublishConfig.Builder()
-            .setServiceName(cachedServiceName ?: "_mshmesh._tcp")
-            .setPublishType(PublishConfig.PUBLISH_TYPE_UNSOLICITED)
-            .setServiceSpecificInfo(serviceInfo)
-            .setTerminateNotificationEnabled(true)
-            .build()
-
-        try {
-            session.updatePublish(config)
-            log("Publish service info updated")
-        } catch (e: Exception) {
-            log("Failed to update publish: ${e.message}")
-        }
-    }
-
-    // =========================================================================
-    // Subscribe
-    // =========================================================================
-
-    private fun startSubscribe(serviceName: String, result: MethodChannel.Result) {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) {
-            result.success(false)
-            return
-        }
-
-        attachAndRun(
-            onAttached = { session -> result.success(safely { doSubscribe(session, serviceName) }) },
-            onFailed = { result.success(false) }
-        )
-    }
-
-    private fun doSubscribe(session: WifiAwareSession, serviceName: String) {
+    private fun subscribe(session: WifiAwareSession) {
+        val name = serviceName ?: return
         val config = SubscribeConfig.Builder()
-            .setServiceName(serviceName)
+            .setServiceName(name)
             .setSubscribeType(SubscribeConfig.SUBSCRIBE_TYPE_PASSIVE)
             .setTerminateNotificationEnabled(true)
             .build()
 
         session.subscribe(config, object : DiscoverySessionCallback() {
             override fun onSubscribeStarted(session: SubscribeDiscoverySession) {
-                log("Subscribe started: $serviceName")
+                log("Subscribe started")
                 subscribeSession = session
             }
 
@@ -381,361 +294,218 @@ class WifiAwareHandler(private val context: Context) {
                 peerHandle: PeerHandle,
                 serviceSpecificInfo: ByteArray?,
                 matchFilter: MutableList<ByteArray>?
-            ) {
-                handlePeerDiscovered(peerHandle, serviceSpecificInfo)
-            }
+            ) = discovered(peerHandle, serviceSpecificInfo)
 
             override fun onServiceDiscoveredWithinRange(
                 peerHandle: PeerHandle,
                 serviceSpecificInfo: ByteArray?,
                 matchFilter: MutableList<ByteArray>?,
                 distanceMm: Int
-            ) {
-                handlePeerDiscovered(peerHandle, serviceSpecificInfo, distanceMm)
-            }
+            ) = discovered(peerHandle, serviceSpecificInfo)
 
             override fun onMessageReceived(peerHandle: PeerHandle, message: ByteArray) {
-                handleIncomingMessage(peerHandle, message, subscribeSession)
+                subscribeSession?.let { receive(peerHandle, message, it) }
             }
 
-            override fun onMessageSendSucceeded(msgId: Int) = completeSend(msgId, true)
+            override fun onMessageSendSucceeded(messageId: Int) = completeSend(messageId, true)
 
-            override fun onMessageSendFailed(msgId: Int) = completeSend(msgId, false)
+            override fun onMessageSendFailed(messageId: Int) = completeSend(messageId, false)
 
             override fun onSessionTerminated() {
                 log("Subscribe session terminated")
+                subscribeSession?.let { forgetPeersOf(it) }
                 subscribeSession = null
             }
         }, mainHandler)
     }
 
-    // =========================================================================
-    // Peer discovery
-    // =========================================================================
-
-    private fun handlePeerDiscovered(
-        peerHandle: PeerHandle,
-        serviceSpecificInfo: ByteArray?,
-        distanceMm: Int? = null
-    ) {
-        val info = serviceSpecificInfo?.toString(StandardCharsets.UTF_8) ?: ""
-        val parts = info.split("|")
-
-        if (parts.isEmpty() || parts[0] != SERVICE_INFO_PREFIX) {
-            log("Ignoring non-mesh peer")
-            return
-        }
-
-        val userId = parts.getOrNull(1)?.takeIf { it.isNotEmpty() } ?: return
-
-        peerHandles[userId] = peerHandle
-        peerIdByHandle[peerHandle.hashCode()] = userId
-        peerInfo[userId] = mutableMapOf("lastSeen" to System.currentTimeMillis())
-        subscribeSession?.let { peerSessions[userId] = it }
-
-        val nodeData = mutableMapOf<String, Any>("id" to userId)
-        if (distanceMm != null && distanceMm > 0) {
-            nodeData["distanceMm"] = distanceMm
-            nodeData["signalStrength"] = estimateRssiFromDistance(distanceMm)
-        }
-
-        log("Peer discovered (distance=${distanceMm}mm)")
-
-        mainHandler.post {
-            methodChannel?.invokeMethod("onPeerDiscovered", nodeData)
-        }
-
-        // Establish bidirectional communication
-        sendPing(peerHandle)
+    /** Every session is gone (Wi-Fi Aware lost, or stopping): nothing can be
+     *  sent, and nobody may be left waiting for an answer. */
+    private fun dropSessions() {
+        pendingSends.values.toList().forEach { it(false) }
+        pendingSends.clear()
+        mainHandler.removeCallbacksAndMessages(null) // chunks and timeouts still queued
+        wifiAwareSession = null
+        publishSession = null
+        subscribeSession = null
+        peers.clear()
+        peerIdByHandle.clear()
+        incomingChunks.clear()
     }
 
-    private fun estimateRssiFromDistance(distanceMm: Int): Int {
-        val meters = distanceMm / 1000.0
-        return when {
-            meters < 5   -> -30
-            meters < 20  -> -50
-            meters < 50  -> -60
-            meters < 100 -> -70
-            meters < 200 -> -80
-            else         -> -90
-        }
-    }
+    // =========================================================================
+    // Peers
+    // =========================================================================
 
-    private fun sendPing(peerHandle: PeerHandle) {
-        val pingData = "PING|${cachedUserId ?: ""}"
-        val session = subscribeSession ?: publishSession ?: return
+    private fun discovered(peerHandle: PeerHandle, serviceSpecificInfo: ByteArray?) {
+        val session = subscribeSession ?: return
+        val info = serviceSpecificInfo?.toString(StandardCharsets.UTF_8) ?: return
+        if (!info.startsWith(SERVICE_INFO_PREFIX)) return // not a mesh node
+        val peerId = info.substring(SERVICE_INFO_PREFIX.length)
+        if (peerId.isEmpty()) return
 
-        try {
+        register(peerId, peerHandle, session)
+        log("Peer discovered")
+        methodChannel?.invokeMethod("onPeerDiscovered", mapOf("id" to peerId))
+
+        // The publisher cannot see who subscribed: introduce this node, so the
+        // link works in both directions.
+        safely {
             session.sendMessage(
-                peerHandle, 0, pingData.toByteArray(StandardCharsets.UTF_8)
+                peerHandle, 0, (PING_PREFIX + (userId ?: "")).toByteArray(StandardCharsets.UTF_8)
             )
-        } catch (e: Exception) {
-            log("Failed to send ping: ${e.message}")
         }
     }
 
+    private fun register(peerId: String, handle: PeerHandle, session: DiscoverySession) {
+        peers[peerId]?.let { peerIdByHandle.remove(it.handle.hashCode()) }
+        peers[peerId] = Peer(handle, session, System.currentTimeMillis())
+        peerIdByHandle[handle.hashCode()] = peerId
+    }
+
+    private fun forget(peerId: String) {
+        peers.remove(peerId)?.let { peerIdByHandle.remove(it.handle.hashCode()) }
+    }
+
+    private fun forgetPeersOf(session: DiscoverySession) {
+        peers.filterValues { it.session === session }.keys.toList().forEach { forget(it) }
+    }
+
+    /** A peer that does not acknowledge and has not been heard for a while has
+     *  left. One that is merely quiet stays: it may not be discovered again. */
+    private fun sendFailed(peerId: String) {
+        val peer = peers[peerId] ?: return
+        if (System.currentTimeMillis() - peer.lastHeard > PEER_TIMEOUT_MS) forget(peerId)
+    }
+
     // =========================================================================
-    // Message handling
+    // Receiving
     // =========================================================================
 
-    private fun handleIncomingMessage(
-        peerHandle: PeerHandle,
-        message: ByteArray,
-        session: DiscoverySession?
-    ) {
+    private fun receive(peerHandle: PeerHandle, message: ByteArray, session: DiscoverySession) {
         val data = String(message, StandardCharsets.UTF_8)
-        val peerId = peerIdByHandle[peerHandle.hashCode()]
 
-        // Handle ping — register the peer from the publisher side
-        if (data.startsWith("PING|")) {
-            val userId = data.split("|").getOrElse(1) { "" }
-            if (userId.isNotEmpty()) {
-                peerHandles[userId] = peerHandle
-                peerIdByHandle[peerHandle.hashCode()] = userId
-                peerInfo[userId] = mutableMapOf("lastSeen" to System.currentTimeMillis())
-                session?.let { peerSessions[userId] = it }
+        if (data.startsWith(PING_PREFIX)) {
+            val peerId = data.substring(PING_PREFIX.length)
+            if (peerId.isNotEmpty()) {
+                register(peerId, peerHandle, session)
                 log("Ping received")
             }
             return
         }
 
-        // Chunked message
+        val peerId = peerIdByHandle[peerHandle.hashCode()]
+        peerId?.let { peers[it] }?.lastHeard = System.currentTimeMillis()
+
         if (data.startsWith("CHUNK|")) {
-            handleChunkedMessage(peerId ?: peerHandle.hashCode().toString(), data)
+            receiveChunk(peerId ?: peerHandle.hashCode().toString(), data)
             return
         }
-
-        // Full (single-frame) message
-        val payload = if (data.startsWith("FULL|")) data.removePrefix("FULL|") else data
-        if (payload.length > MAX_ASSEMBLED_CHARS) return
+        val payload = data.removePrefix("FULL|")
         log("Message received (${payload.length} chars)")
-
-        mainHandler.post {
-            methodChannel?.invokeMethod("onMessageReceived", payload)
-        }
+        methodChannel?.invokeMethod("onMessageReceived", payload)
     }
 
-    private fun handleChunkedMessage(peerId: String, data: String) {
+    private fun receiveChunk(peerId: String, data: String) {
         val parts = data.split("|", limit = 5)
         if (parts.size < 5) return
+        val index = parts[2].toIntOrNull() ?: return
+        val total = parts[3].toIntOrNull() ?: return
+        if (total !in 1..MAX_TOTAL_PARTS || index !in 0 until total) return
+        val key = "$peerId:${parts[1]}"
 
-        val msgId = parts[1]
-        val partIndex = parts[2].toIntOrNull() ?: return
-        val totalParts = parts[3].toIntOrNull() ?: return
-        if (totalParts !in 1..MAX_TOTAL_PARTS || partIndex !in 0 until totalParts) return
-        val chunkData = parts[4]
-        val key = "$peerId:$msgId"
-
-        if (partIndex == 0) {
-            // Keyless peers can start assemblies at will: bound them.
+        if (index == 0) {
+            // Anyone in range can start assemblies at will: bound them.
             if (incomingChunks.size >= MAX_CHUNK_ENTRIES) incomingChunks.remove(incomingChunks.keys.first())
             incomingChunks[key] = StringBuilder()
         }
         val buffer = incomingChunks[key] ?: return
-        if (buffer.length + chunkData.length > MAX_ASSEMBLED_CHARS) {
+        if (buffer.length + parts[4].length > MAX_ASSEMBLED_CHARS) {
             incomingChunks.remove(key)
             return
         }
-        buffer.append(chunkData)
+        buffer.append(parts[4])
 
-        if (partIndex == totalParts - 1) {
-            val fullMessage = incomingChunks.remove(key)?.toString() ?: return
-            log("Message assembled (${fullMessage.length} chars)")
-            mainHandler.post {
-                methodChannel?.invokeMethod("onMessageReceived", fullMessage)
+        if (index == total - 1) {
+            incomingChunks.remove(key)
+            log("Message assembled (${buffer.length} chars)")
+            methodChannel?.invokeMethod("onMessageReceived", buffer.toString())
+        }
+    }
+
+    // =========================================================================
+    // Sending
+    // =========================================================================
+
+    /** Answers true only once the peer acknowledged every part. A message that
+     *  cannot be sent now is not kept here: the router offers it again. */
+    private fun send(peerId: String, data: String, result: MethodChannel.Result) {
+        val peer = peers[peerId]
+        if (peer == null) {
+            result.success(false)
+            return
+        }
+        val parts = if (data.length <= MAX_NAN_MESSAGE_SIZE - 5) {
+            listOf("FULL|$data")
+        } else {
+            val chunks = data.chunked(MAX_NAN_MESSAGE_SIZE - CHUNK_HEADER_OVERHEAD)
+            if (chunks.size > MAX_TOTAL_PARTS) {
+                result.success(false)
+                return
             }
+            val message = ++lastChunkedMessage
+            chunks.mapIndexed { index, chunk -> "CHUNK|$message|$index|${chunks.size}|$chunk" }
         }
-    }
-    // =========================================================================
-    // Send message
-    // =========================================================================
 
-    private fun sendMessageToPeer(peerId: String, data: String, result: MethodChannel.Result) {
-        val peerHandle = peerHandles[peerId]
-        val session = peerSessions[peerId] ?: publishSession ?: subscribeSession
-        if (peerHandle == null || session == null) {
-            log("Peer or session not ready — queuing message")
-            queuePending(peerId, data)
-            result.success(false)
-            return
-        }
-        val ids = try {
-            sendViaSession(session, peerHandle, data)
-        } catch (e: Exception) {
-            log("Send failed: ${e.javaClass.simpleName}")
-            result.success(false)
-            return
-        }
-        awaitSends(ids, result)
-    }
-
-    /** Answers true only once every NAN message of this send was acknowledged. */
-    private fun awaitSends(ids: List<Int>, result: MethodChannel.Result) {
+        val ids = List(parts.size) { ++lastMessageId }
         var remaining = ids.size
         var done = false
         fun finish(ok: Boolean) {
             if (done) return
             done = true
             ids.forEach { pendingSends.remove(it) }
+            if (ok) peers[peerId]?.lastHeard = System.currentTimeMillis() else sendFailed(peerId)
             result.success(ok)
-        }
-        if (ids.isEmpty()) {
-            finish(false)
-            return
         }
         for (id in ids) {
             pendingSends[id] = { ok -> if (!ok) finish(false) else if (--remaining == 0) finish(true) }
         }
-        mainHandler.postDelayed({ finish(false) }, SEND_TIMEOUT_MS)
-    }
-
-    private fun completeSend(msgId: Int, ok: Boolean) {
-        pendingSends.remove(msgId)?.invoke(ok)
-    }
-
-    private fun queuePending(peerId: String, data: String) {
-        if (pendingMessages.size >= MAX_PENDING) pendingMessages.removeAt(0)
-        pendingMessages.add(peerId to data.toByteArray(StandardCharsets.UTF_8))
-    }
-
-    /** Sends [data] as one NAN message or as chunks; returns the message ids used. */
-    private fun sendViaSession(session: DiscoverySession, peerHandle: PeerHandle, data: String): List<Int> {
-        val dataBytes = data.toByteArray(StandardCharsets.UTF_8)
-        if (dataBytes.size <= MAX_NAN_MESSAGE_SIZE - 5) {
-            val id = msgIdTick()
-            session.sendMessage(peerHandle, id, "FULL|$data".toByteArray(StandardCharsets.UTF_8))
-            return listOf(id)
-        }
-        val msgId = (System.currentTimeMillis() % 10000).toString()
-        val chunks = data.chunked(MAX_NAN_MESSAGE_SIZE - CHUNK_HEADER_OVERHEAD)
-        if (chunks.size > MAX_TOTAL_PARTS) throw IllegalArgumentException("message too large")
-        val ids = List(chunks.size) { msgIdTick() }
-        chunks.forEachIndexed { index, chunk ->
+        parts.forEachIndexed { index, part ->
             mainHandler.postDelayed({
-                try {
-                    session.sendMessage(
-                        peerHandle, ids[index],
-                        "CHUNK|$msgId|$index|${chunks.size}|$chunk".toByteArray(StandardCharsets.UTF_8)
-                    )
-                } catch (e: Exception) {
-                    completeSend(ids[index], false)
+                if (!done && !safely {
+                        peer.session.sendMessage(peer.handle, ids[index], part.toByteArray(StandardCharsets.UTF_8))
+                    }) {
+                    finish(false)
                 }
             }, index * CHUNK_SEND_DELAY_MS)
         }
-        return ids
+        mainHandler.postDelayed({ finish(false) }, SEND_TIMEOUT_MS + parts.size * CHUNK_SEND_DELAY_MS)
     }
 
-    private fun processPendingMessages() {
-        if (pendingMessages.isEmpty()) return
-        val snapshot = pendingMessages.toList()
-        pendingMessages.clear()
-        for ((peerId, data) in snapshot) {
-            val peerHandle = peerHandles[peerId] ?: continue
-            val session = peerSessions[peerId] ?: publishSession ?: subscribeSession ?: continue
-            safely { sendViaSession(session, peerHandle, String(data, StandardCharsets.UTF_8)) }
-        }
-    }
-
-    /** Forgets peers not seen for [PEER_TIMEOUT_MS]: departed phones are not targets. */
-    private fun prunePeers() {
-        val cutoff = System.currentTimeMillis() - PEER_TIMEOUT_MS
-        val stale = peerInfo.filterValues { ((it["lastSeen"] as? Long) ?: 0L) < cutoff }.keys.toList()
-        for (id in stale) {
-            peerInfo.remove(id)
-            peerHandles.remove(id)?.let { h -> peerIdByHandle.remove(h.hashCode()) }
-            peerSessions.remove(id)
-        }
-    }
-    /** Simple incrementing message ID (wraps at 255). */
-    private var msgIdCounter = 0
-    private fun msgIdTick(): Int {
-        msgIdCounter = (msgIdCounter + 1) and 0xFF
-        return msgIdCounter
-    }
-
-    // =========================================================================
-    // RTT Ranging
-    // =========================================================================
-
-    private fun measureDistance(peerId: String, result: MethodChannel.Result) {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) {
-            result.success(null)
-            return
-        }
-
-        val peerHandle = peerHandles[peerId]
-        if (peerHandle == null) {
-            log("No PeerHandle — cannot measure distance")
-            result.success(null)
-            return
-        }
-
-        val rttManager =
-            context.getSystemService(Context.WIFI_RTT_RANGING_SERVICE) as? WifiRttManager
-        if (rttManager == null || !rttManager.isAvailable) {
-            log("Wi-Fi RTT not available")
-            result.success(null)
-            return
-        }
-
-        try {
-            val request = RangingRequest.Builder()
-                .addWifiAwarePeer(peerHandle)
-                .build()
-
-            val executor = activity?.mainExecutor ?: context.mainExecutor
-            rttManager.startRanging(request, executor, object : RangingResultCallback() {
-                override fun onRangingResults(results: MutableList<RangingResult>) {
-                    val r = results.firstOrNull()
-                    if (r != null && r.status == RangingResult.STATUS_SUCCESS) {
-                        log("RTT distance: ${r.distanceMm}mm")
-                        result.success(r.distanceMm)
-                    } else {
-                        log("Ranging returned no success result")
-                        result.success(null)
-                    }
-                }
-
-                override fun onRangingFailure(code: Int) {
-                    log("Ranging failure, code=$code")
-                    result.success(null)
-                }
-            })
-        } catch (e: SecurityException) {
-            log("RTT permission denied: ${e.message}")
-            result.success(null)
-        } catch (e: Exception) {
-            log("RTT error: ${e.message}")
-            result.success(null)
-        }
+    private fun completeSend(messageId: Int, ok: Boolean) {
+        pendingSends.remove(messageId)?.invoke(ok)
     }
 
     // =========================================================================
     // Lifecycle
     // =========================================================================
 
+    /** Ends discovery and messaging. Nothing answers, and nothing comes back
+     *  when Wi-Fi Aware next becomes available. */
+    fun stop() {
+        serviceName = null
+        userId = null
+        val sessions = listOf(publishSession, subscribeSession, wifiAwareSession)
+        dropSessions()
+        sessions.forEach { session -> safely { session?.close() } }
+        log("Stopped")
+    }
+
     fun dispose() {
         methodChannel = null // the engine is detached: late callbacks report nothing
-        publishSession?.close()
-        subscribeSession?.close()
-        wifiAwareSession?.close()
-        publishSession = null
-        subscribeSession = null
-        wifiAwareSession = null
-
-        peerHandles.clear()
-        peerIdByHandle.clear()
-        peerInfo.clear()
-        peerSessions.clear()
-        pendingSends.clear()
-        incomingChunks.clear()
-        pendingMessages.clear()
-
-        if (isReceiverRegistered) {
-            try {
-                context.unregisterReceiver(availabilityReceiver)
-            } catch (_: Exception) {}
-            isReceiverRegistered = false
-        }
+        pendingSends.clear() // and nobody waits for an answer
+        stop()
+        availabilityReceiver?.let { safely { context.unregisterReceiver(it) } }
+        availabilityReceiver = null
     }
 }

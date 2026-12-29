@@ -1,1 +1,1 @@
-rootProject.name = 'flutter_mesh_network'
+rootProject.name = "flutter_mesh_network"
