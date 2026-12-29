@@ -13,6 +13,10 @@ cd example
 flutter run
 ```
 
+The `android` and `ios` folders are those of the newest stable Flutter. On
+an older one, delete them and run `flutter create --platforms=android,ios .`
+followed by the Android and iOS steps of the package README.
+
 Press **play** on both phones, allow the Bluetooth permission, then press
 **send**. The title shows how many phones are in range. A message of your
 own reads "waiting for a phone in range" until another phone has taken it,
@@ -33,11 +37,15 @@ The demo key in `lib/main.dart` is public: a real app generates its own
 `integration_test/platform_smoke_test.dart` starts the mesh on whatever the
 device is (an emulator or a simulator will do), keeps a message and stops,
 and checks that a transport the app is not set up for is refused by name.
-CI runs it on Android 14 and Android 11 emulators and on an iOS simulator.
+CI runs it on Android 16, 14 and 11 emulators and on iOS simulators.
 
 ```console
 flutter test integration_test/platform_smoke_test.dart -d DEVICE
 ```
+
+`integration_test/release_smoke.dart` is its counterpart for a release
+build, where no test framework can attach: an app that starts the mesh and
+reports in one line of the device log.
 
 ## Two Android emulators
 

@@ -54,6 +54,7 @@ rm -f analysis_options.yaml
 gradle=android/app/build.gradle.kts
 [ -f "$gradle" ] || gradle=android/app/build.gradle
 sed -i.bak -E 's/minSdk(Version)?[ =]+flutter\.minSdkVersion/minSdk = 26/' "$gradle"
+rm "$gradle.bak"
 grep -q 'minSdk = 26' "$gradle"
 manifest=android/app/src/main/AndroidManifest.xml
 python3 - "$manifest" <<'PY'
@@ -69,6 +70,7 @@ if [ "$variant" = builtin-kotlin ]; then
   # The Android Gradle Plugin compiling Kotlin by itself: what Flutter's
   # template still switches off in a new app, and announces as the future.
   sed -i.bak 's/^android\.builtInKotlin=false$/android.builtInKotlin=true/' android/gradle.properties
+  rm android/gradle.properties.bak
   grep -q '^android\.builtInKotlin=true$' android/gradle.properties
 fi
 

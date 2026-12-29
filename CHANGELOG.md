@@ -9,10 +9,12 @@ device.** See "Migrating from 0.1.x" in the README.
 
 **Tested in CI:** 130+ unit tests (the Bluetooth transport runs on the real
 flutter_blue_plus Dart code over a simulated platform, and each fix was
-checked by breaking it on purpose), the example starting the mesh on Android
-14 and Android 11 emulators and on an iOS simulator, two Android emulators
-exchanging a message and its answer over Android's Bluetooth stack, an iOS
-device build. **Not yet field-tested on physical phones.** The optional
+checked by breaking it on purpose); a brand-new app with the package
+building on every stable Flutter from 3.27 to the newest, for iOS with
+CocoaPods and with Swift Package Manager; the mesh starting on Android 16,
+14 and 11 emulators, in debug and in release builds, and on iOS simulators;
+two Android emulators exchanging a message and its answer over Android's
+Bluetooth stack. **Not yet field-tested on physical phones.** The optional
 `nearby` transport has never run on hardware.
 
 ### Breaking
@@ -41,6 +43,8 @@ device build. **Not yet field-tested on physical phones.** The optional
 - `MeshConfig.enableLogging` defaults to `kDebugMode`.
 - Android: minimum SDK 26. The plugin declares the Bluetooth permissions
   itself; the app adds `ACCESS_FINE_LOCATION` for Android 11 and below.
+- Requires Flutter 3.27 (Dart 3.6) or later: the oldest on which the
+  package and its dependencies build.
 - Requires flutter_blue_plus 2.3.4 or later. `cryptography` is new, `uuid`
   is no longer used.
 - The local database is upgraded in place: messages are kept, the node
@@ -95,6 +99,11 @@ device build. **Not yet field-tested on physical phones.** The optional
 - iOS: the plugin did not build with CocoaPods (the podspec was not where
   Flutter looks for it), and received nothing once built (the method
   channels were released).
+- Android: Flutter 3.44 and later warned in every app that this plugin
+  applies the Kotlin Gradle plugin and will stop building; older Flutter
+  warned that it needs Android SDK 36. The plugin now builds without a
+  warning from Flutter 3.27 to the newest, also with the Android Gradle
+  Plugin's built-in Kotlin, and compiles against the app's SDK.
 - Messages larger than one Bluetooth packet did not get through (no MTU
   negotiation, no framing).
 - Advertising and the GATT server did not come back after Bluetooth was

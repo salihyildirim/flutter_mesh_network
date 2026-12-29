@@ -1,13 +1,14 @@
 # Dart tests and packaging checks on Linux, then the package as somebody who
 # installs it gets it: the example's Dart code in a brand-new app whose
 # platform folders come from the Flutter under test, with the README's steps
-# applied (.github/scripts/fresh_app.sh). That app is built, run on Android
-# emulators and iOS simulators, and two emulators exchange a message over
-# Bluetooth.
+# applied (.github/scripts/fresh_app.sh). That app is built on every stable
+# Flutter line the package supports, run on Android emulators and iOS
+# simulators, in debug and as a release build, and two emulators exchange a
+# message over Bluetooth.
 #
-# Toolchains: the oldest Flutter the package supports, the Flutter the
-# checked-in example is locked to, and the newest stable ("any"), which is
-# what a new app is created with and what pub.dev scores with.
+# Flutter versions: 3.27 is the oldest the package supports, 3.41.4 is what
+# it is developed with, and "any" is the newest stable: what a new app is
+# created with and what pub.dev scores with.
 name: ci
 
 on:
@@ -57,8 +58,8 @@ jobs:
       - run: flutter pub publish --dry-run
         if: matrix.flutter != 'any'
 
-  # The checked-in example with its own platform folders and lockfile, on
-  # the Flutter they were made with.
+  # The checked-in example as it is. Its platform folders are those of the
+  # newest Flutter (see the ios job for where they come from).
   example:
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -68,15 +69,15 @@ jobs:
         with:
           distribution: temurin
           java-version: 17
-          # Maven Central rate-limits runners that fetch everything anew.
-          cache: gradle
       - uses: subosito/flutter-action@v2
         with:
-          flutter-version: 3.41.4
+          flutter-version: any
           channel: stable
           cache: true
+      - run: flutter --version
       - run: flutter pub get
         working-directory: example
+      # Maven Central now and then answers 429 to a runner that fetches anew.
       - name: Build the example
         working-directory: example
         run: |
@@ -86,9 +87,10 @@ jobs:
             sleep 60
           done
 
-  # A new app on older Flutter versions: installs, compiles the samples,
-  # runs the sample tests and builds for Android without a warning that
-  # names the plugin.
+  # A new app on every stable Flutter line since the oldest supported one:
+  # it installs, compiles the samples, passes the sample tests and builds
+  # for Android without a warning that names the plugin. (3.41 and the
+  # newest are built by the android job.)
   fresh-app:
     name: fresh app (Flutter ${{ matrix.flutter }}${{ matrix.variant && format(', {0}', matrix.variant) || '' }})
     runs-on: ubuntu-latest
@@ -96,7 +98,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        flutter: ['3.24.5', '3.27.4', '3.29.3', '3.32.8', '3.35.7', '3.38.10']
+        flutter: ['3.27.4', '3.29.3', '3.32.8', '3.35.7', '3.38.10', '3.44.9', '3.47.9']
         include:
           # The Android Gradle Plugin compiling the plugin's Kotlin itself:
           # off in a new app today, the only way in a future Flutter.
@@ -151,14 +153,14 @@ jobs:
       - run: flutter --version
       # Compiles the plugin's Kotlin and merges its manifest into the app.
       - run: bash .github/scripts/fresh_app.sh android
-      - run: ls -la --time-style=full-iso ~/.android ~/.config/.android ~/.config/.android/avd || true
       - name: Let the emulator use KVM
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
       # The plugin on a real Android runtime: registration, the setup check
-      # against the merged manifest, start, storage, stop.
+      # against the merged manifest, start, storage, stop. Then the same in
+      # a release build.
       - uses: reactivecircus/android-emulator-runner@v2
         with:
           api-level: ${{ matrix.api }}
@@ -168,15 +170,15 @@ jobs:
           emulator-options: -no-snapshot-save -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
           working-directory: ${{ runner.temp }}/mesh_fresh_android
           # install -g grants the runtime permissions; the test build then
-          # replaces the app and keeps them, as long as both are signed with
-          # the same debug key. An APK from the step above can carry another
-          # (seen with Android Gradle Plugin 9), hence the build here.
+          # replaces the app and keeps them, as long as both carry the same
+          # signature. Hence the build here: inside this action Android
+          # Gradle Plugin 9 keeps its debug key in another folder than in
+          # the step above (~/.config/.android, not ~/.android).
           script: |
-            ls -la --time-style=full-iso ~/.android ~/.config/.android ~/.config/.android/avd || true
             flutter build apk --debug
             adb install -g build/app/outputs/flutter-apk/app-debug.apk
-            ls -la --time-style=full-iso ~/.android ~/.config/.android ~/.config/.android/avd || true
             flutter test integration_test/platform_smoke_test.dart -d emulator-5554 --dart-define=EXPECT_BLE=${{ matrix.ble }}
+            bash "$GITHUB_WORKSPACE/.github/scripts/release_smoke.sh" ${{ matrix.ble }}
 
   # Two emulators on one host share a virtual Bluetooth medium: a message
   # and its answer between two real Android Bluetooth stacks.
@@ -227,6 +229,8 @@ jobs:
       matrix:
         include:
           - os: macos-15
+            flutter: '3.27.4'
+          - os: macos-15
             flutter: '3.41.4'
           # The newest Xcode with the newest Flutter.
           - os: macos-26
@@ -255,14 +259,15 @@ jobs:
           echo "SIM=$UDID" >> "$GITHUB_ENV"
       - run: flutter test integration_test/platform_smoke_test.dart -d "$SIM"
         working-directory: ${{ runner.temp }}/mesh_fresh_ios_cocoapods
-      # The checked-in example, on the Flutter its folders were made with.
-      - run: flutter build ios --release --no-codesign
-        if: matrix.flutter != 'any'
-        working-directory: example
       # As a Swift package: the other way apps take plugins in.
       - run: bash .github/scripts/fresh_app.sh ios swiftpm
+      # The checked-in example as it is.
+      - run: flutter build ios --release --no-codesign
+        if: matrix.flutter == 'any'
+        working-directory: example
       # What the newest Flutter gives a new app, README steps applied and
-      # built once: example/android and example/ios are refreshed from this.
+      # built once: example/android and example/ios are refreshed from this
+      # when a new Flutter no longer builds them.
       - name: Collect the platform folders
         if: matrix.flutter == 'any'
         working-directory: ${{ runner.temp }}/mesh_fresh_ios_swiftpm

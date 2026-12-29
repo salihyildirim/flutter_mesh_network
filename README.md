@@ -34,10 +34,12 @@ the network is gone.
 
 - **Verified in CI on every change:** 130+ automated tests, including the
   Bluetooth transport running on the real `flutter_blue_plus` Dart code
-  over a simulated platform; the example starting the mesh on Android 14
-  and Android 11 emulators and on an iOS simulator; two Android emulators
-  exchanging a message and its answer over Android's Bluetooth stack; an
-  iOS device build.
+  over a simulated platform; a brand-new app with this package building on
+  every stable Flutter from 3.27 to the newest, for iOS with CocoaPods and
+  with Swift Package Manager; the mesh starting on Android 16, 14 and 11
+  emulators, in debug and in release builds, and on iOS simulators; two
+  Android emulators exchanging a message and its answer over Android's
+  Bluetooth stack.
 - **Not verified yet:** physical phones. Range, behaviour in the pocket and
   the Android ↔ iPhone radio path have not been field-tested. The optional
   `nearby` transport has never run on hardware.
@@ -50,6 +52,8 @@ what you find.
 ```console
 flutter pub add flutter_mesh_network
 ```
+
+Flutter 3.27 or later.
 
 ### Android
 
