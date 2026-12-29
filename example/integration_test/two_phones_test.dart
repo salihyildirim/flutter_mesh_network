@@ -93,6 +93,8 @@ void main() {
           isTrue,
           reason: 'the sender took the answer',
         );
+        // The event follows the fact: it is delivered after this code ran.
+        await t.pump(const Duration(milliseconds: 200));
         expect(accepted, contains(answer.id));
       } else {
         expect(m.payload, startsWith('cevap: merhaba-'));

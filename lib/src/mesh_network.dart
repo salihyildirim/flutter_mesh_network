@@ -308,6 +308,10 @@ class MeshNetwork {
   /// hops only the recipient can confirm that, by answering (see
   /// [sendCommand]). Reported once per message — and once more if the mesh
   /// is restarted while the message is alive, when it goes out anew.
+  ///
+  /// A stream event arrives after the code that is running: a message that
+  /// was accepted during the send is reported just after `await sendText`
+  /// returns. Right after a send, ask [isAccepted].
   Stream<MeshMessage> get onMessageAccepted => _router.accepted;
 
   /// Whether a peer has accepted the message with [messageId] — asked right
