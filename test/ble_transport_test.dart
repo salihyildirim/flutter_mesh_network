@@ -777,6 +777,30 @@ void main() {
   });
 
   test(
+      'a UUID Android could not advertise is refused when the transport is created',
+      () {
+    for (final bad in [
+      'ffe0',
+      '',
+      '6e400001b5a3f393e0a9e50e24dcca9e',
+      '6e400001-b5a3-f393-e0a9-e50e24dcca9',
+      'not-a-uuid',
+    ]) {
+      for (final c in [
+        MeshConfig(bleServiceUuid: bad),
+        MeshConfig(bleTxCharUuid: bad),
+      ]) {
+        expect(
+            () => BleTransport(c, MeshCodec(c), _tokens), throwsArgumentError,
+            reason: '"$bad"');
+      }
+    }
+    const upper =
+        MeshConfig(bleServiceUuid: '6E400001-B5A3-F393-E0A9-E50E24DCCA9E');
+    BleTransport(upper, MeshCodec(upper), _tokens);
+  });
+
+  test(
       'a round with more targets than links does not evict the targets it has yet to reach',
       () async {
     // A clock that moves with every reading: "least recently used" must mean something.

@@ -125,6 +125,27 @@ void main() {
   });
 
   test(
+      'a configuration that cannot work is refused when the network is created, and leaves nothing behind',
+      () {
+    expect(() => MeshNetwork(config: const MeshConfig(bleServiceUuid: 'ffe0')),
+        throwsArgumentError);
+    expect(
+        () => MeshNetwork(
+            config: const MeshConfig(
+                serviceName: 'My_App',
+                transports: {TransportType.ble, TransportType.nearby})),
+        throwsArgumentError);
+    expect(
+        () => MeshNetwork(config: MeshConfig(networkKey: List.filled(16, 1))),
+        throwsArgumentError);
+    // BLE does not use the service name, and the one-instance rule was not
+    // tripped by the failed attempts.
+    final mesh = MeshNetwork(
+        config: const MeshConfig(serviceName: 'My App', persistData: false));
+    addTearDown(mesh.dispose);
+  });
+
+  test(
       'iOS without the Bluetooth usage description: start refuses, and Bluetooth is never touched',
       () async {
     final ble = _FakeBle();

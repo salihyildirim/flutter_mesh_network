@@ -39,7 +39,9 @@ class MeshNetwork {
   /// Creates a mesh network with the given [config]. Nothing touches the
   /// radio until [start].
   ///
-  /// Throws [ArgumentError] for a network key that is not 32 bytes and
+  /// Throws [ArgumentError] for a configuration that cannot work — a network
+  /// key that is not 32 bytes, a BLE UUID that is not a full 128-bit UUID,
+  /// an invalid [MeshConfig.serviceName] with the nearby transport — and
   /// [StateError] when another, undisposed instance exists.
   factory MeshNetwork({MeshConfig config = const MeshConfig()}) {
     if (_live != null) {
@@ -377,6 +379,11 @@ class MeshNetwork {
   /// tracking). [userName] travels inside messages only — sealed when a
   /// network key is set — never in Bluetooth advertisements.
   ///
+  /// Throws [ArgumentError] for a [userId] that is empty or longer than
+  /// [MeshMessage.maxIdLength] characters and a [userName] longer than
+  /// [MeshMessage.maxNameLength]: other devices drop every message of such
+  /// a sender.
+  ///
   /// Completes even when no radio could be brought up (Bluetooth off, a
   /// permission denied): the mesh then runs without transports and picks
   /// them up when they become available. Check [activeTransports] or follow
@@ -392,8 +399,13 @@ class MeshNetwork {
   /// Calls are serialised with [stop]: overlapping calls cannot leave the
   /// radios half-started.
   Future<void> start({required String userId, required String userName}) {
-    if (userId.isEmpty) {
-      throw ArgumentError.value(userId, 'userId', 'Must not be empty');
+    if (userId.isEmpty || userId.length > MeshMessage.maxIdLength) {
+      throw ArgumentError.value(
+          userId, 'userId', 'Must be 1–${MeshMessage.maxIdLength} characters');
+    }
+    if (userName.length > MeshMessage.maxNameLength) {
+      throw ArgumentError.value(userName, 'userName',
+          'Must be at most ${MeshMessage.maxNameLength} characters');
     }
     return _serial(() async {
       _checkNotDisposed();
@@ -483,7 +495,9 @@ class MeshNetwork {
   /// first round — which can take seconds over Bluetooth, so do not hold the
   /// UI on it. Peers that come into range later still get the message until
   /// its lifetime ends. Throws [StateError] while the mesh is not running and
-  /// [ArgumentError] for a payload over [MeshConfig.maxPayloadBytes].
+  /// [ArgumentError] for a payload over [MeshConfig.maxPayloadBytes] or a
+  /// [targetId] no device can have (empty, or over
+  /// [MeshMessage.maxIdLength] characters): pass `null` for everyone.
   Future<MeshMessage> sendText(String text, {String? targetId}) => _router.send(
         type: MessageType.text,
         priority: MessagePriority.normal,

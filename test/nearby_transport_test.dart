@@ -185,6 +185,20 @@ void main() {
     await sub.cancel();
   });
 
+  test(
+      'a service name the platforms refuse is refused when the transport is created',
+      () {
+    for (final bad in ['My_App', '-app', 'app-', 'a--b', '123', '', 'my app']) {
+      final c = MeshConfig(
+          serviceName: bad, transports: const {TransportType.nearby});
+      expect(() => NearbyTransport(c, MeshCodec(c)), throwsArgumentError,
+          reason: '"$bad"');
+    }
+    const fine =
+        MeshConfig(serviceName: 'my-app-2', transports: {TransportType.nearby});
+    NearbyTransport(fine, MeshCodec(fine));
+  });
+
   test('an incomplete platform setup makes start say what is missing',
       () async {
     answers['setupProblem'] =

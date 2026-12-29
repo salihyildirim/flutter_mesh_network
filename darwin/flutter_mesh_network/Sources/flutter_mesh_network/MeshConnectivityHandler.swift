@@ -62,7 +62,7 @@ final class MeshConnectivityHandler: NSObject {
         guard let peer = peerID else { return false }
         let advertiser = MCNearbyServiceAdvertiser(
             peer: peer,
-            discoveryInfo: ["userId": String(userId.prefix(200))],
+            discoveryInfo: ["userId": wireUserId],
             serviceType: Self.validServiceType(serviceName)
         )
         advertiser.delegate = self
@@ -137,6 +137,14 @@ final class MeshConnectivityHandler: NSObject {
         return session
     }
 
+    /// This device's user id as discovery records and invitations carry it:
+    /// at most 200 UTF-8 bytes. A Bonjour TXT entry holds 255 bytes, key
+    /// included, and MultipeerConnectivity raises an exception on a longer
+    /// one.
+    private var wireUserId: String {
+        String(decoding: userId.utf8.prefix(200), as: UTF8.self)
+    }
+
     /// The user id behind a peer: what discovery or its invitation said, else
     /// what its display name carries (the whole id unless it was cut short).
     private func id(of peer: MCPeerID) -> String {
@@ -147,11 +155,13 @@ final class MeshConnectivityHandler: NSObject {
     /// The peer with the smaller name invites — again after a connection was
     /// lost, for as long as the browser still sees the other side.
     private func invite(_ peer: MCPeerID) {
+        // The browser's own object for that peer: it is the one the browser
+        // can invite.
         guard let session = session, let browser = browser, let me = peerID,
-              foundPeers[peer.displayName] != nil,
-              !session.connectedPeers.contains(peer),
-              me.displayName < peer.displayName else { return }
-        browser.invitePeer(peer, to: session, withContext: Data(userId.utf8), timeout: Self.inviteTimeout)
+              let found = foundPeers[peer.displayName],
+              !session.connectedPeers.contains(found),
+              me.displayName < found.displayName else { return }
+        browser.invitePeer(found, to: session, withContext: Data(wireUserId.utf8), timeout: Self.inviteTimeout)
     }
 
     /// Discovery could not start — typically the user refused local-network
@@ -162,11 +172,18 @@ final class MeshConnectivityHandler: NSObject {
         invokeFlutter("onAvailabilityChanged", arguments: false)
     }
 
-    /// Bonjour service types are 1–15 lowercase letters, digits or hyphens.
+    /// Bonjour service types are 1–15 lowercase letters, digits or hyphens,
+    /// with a letter, no hyphen at either end and no two in a row.
+    /// MultipeerConnectivity raises an exception on anything else; Dart
+    /// refuses such names before they get here, this is the second line.
     private static func validServiceType(_ name: String) -> String {
-        let allowed = CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyz0123456789-")
-        let ok = !name.isEmpty && name.count <= 15 &&
-            name.unicodeScalars.allSatisfy { allowed.contains($0) }
+        let letters = CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyz")
+        let allowed = letters.union(CharacterSet(charactersIn: "0123456789-"))
+        let scalars = name.unicodeScalars
+        let ok = !name.isEmpty && scalars.count <= 15
+            && scalars.allSatisfy { allowed.contains($0) }
+            && scalars.contains(where: { letters.contains($0) })
+            && !name.hasPrefix("-") && !name.hasSuffix("-") && !name.contains("--")
         return ok ? name : defaultServiceType
     }
 
@@ -197,7 +214,7 @@ extension MeshConnectivityHandler: MCNearbyServiceAdvertiserDelegate {
             }
             // The inviter names itself, so its id is known even before this
             // side's browser has found it.
-            if let context = context, context.count <= 200,
+            if let context = context, context.count <= 255,
                let id = String(data: context, encoding: .utf8), !id.isEmpty {
                 self.peerUserIds[peerID.displayName] = id
             }

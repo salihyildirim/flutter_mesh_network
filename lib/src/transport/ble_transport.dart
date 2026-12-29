@@ -40,10 +40,24 @@ class BleTransport implements MeshTransport {
       DateTime Function()? clock,
       Duration peripheralDeadline = const Duration(seconds: 10)})
       : _peripheralDeadline = peripheralDeadline,
-        _serviceGuid = Guid(_config.bleServiceUuid),
-        _txGuid = Guid(_config.bleTxCharUuid),
+        _serviceGuid =
+            Guid(_fullUuid(_config.bleServiceUuid, 'bleServiceUuid')),
+        _txGuid = Guid(_fullUuid(_config.bleTxCharUuid, 'bleTxCharUuid')),
         _apple = apple ?? (!kIsWeb && (Platform.isIOS || Platform.isMacOS)),
         _now = clock ?? DateTime.now;
+
+  /// Android's peripheral API takes full 128-bit UUIDs only: with a short
+  /// one a phone would scan but never advertise.
+  static String _fullUuid(String value, String name) {
+    if (!_uuidPattern.hasMatch(value)) {
+      throw ArgumentError.value(value, name,
+          'Must be a full 128-bit UUID, e.g. 6e400001-b5a3-f393-e0a9-e50e24dcca9e');
+    }
+    return value;
+  }
+
+  static final _uuidPattern =
+      RegExp(r'^[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$');
 
   final DateTime Function() _now;
 

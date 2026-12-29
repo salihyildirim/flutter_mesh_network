@@ -35,7 +35,8 @@ description: >-
   creates a second message.
 * `targetId` is the recipient's `userId`. A directed message is relayed by
   other phones and reported only on the recipient's `onMessage`. It is not
-  private from other holders of the network key.
+  private from other holders of the network key. Pass `null` (or leave it
+  out) for everyone; an empty string throws `ArgumentError`.
 * Use `sendText` for human text and `sendCommand` for application data
   (JSON). Commands are high priority and live at most
   `MeshConfig.commandTtl` (10 minutes by default).

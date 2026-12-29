@@ -43,8 +43,9 @@ into range. There is no server and no pairing.
 * Let app code receive the `MeshNetwork` through its constructor. Tests can
   then pass a simulated one (see the flutter-mesh-network-testing skill).
 * Subscribe to `onMessage` and `onNodeChanged` before calling `start()`.
-* `userId` must be unique per device and the same on every start. Generate
-  a random id once per install and store it. Never use the display name.
+* `userId` must be unique per device and the same on every start, 1 to 128
+  characters (`userName` at most 128). Generate a random id once per
+  install and store it. Never use the display name.
 * `start()` completes even when Bluetooth is off or permission was refused.
   It does not mean "connected". Read `activeTransports` and follow
   `onActiveTransportsChanged` and `MeshNetwork.radioState` to tell the user.
@@ -61,6 +62,8 @@ into range. There is no server and no pairing.
   for a demo only.
 * Set your own `bleServiceUuid` and `bleTxCharUuid` (two fresh UUIDs, the
   same on every phone). The defaults are public UUIDs other gadgets use.
+  Write them in full 128-bit form (`xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx`);
+  a short 16-bit UUID throws `ArgumentError`.
 
 ### Things to ask the user instead of deciding
 

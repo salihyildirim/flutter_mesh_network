@@ -270,6 +270,12 @@ class MeshRouter {
       throw ArgumentError.value(payload.length, 'payload',
           'Larger than MeshConfig.maxPayloadBytes (${_config.maxPayloadBytes} B)');
     }
+    if (targetId != null &&
+        (targetId.isEmpty || targetId.length > MeshMessage.maxIdLength)) {
+      // Every receiver would drop it as malformed.
+      throw ArgumentError.value(targetId, 'targetId',
+          'Must be 1–${MeshMessage.maxIdLength} characters, or null for everyone');
+    }
     final now = _now();
     final message = MeshMessage(
       id: _newId(),

@@ -61,6 +61,11 @@ the simulator. **Not yet field-tested on physical phones.** The optional
   for what the transports need, and a missing manifest permission or
   `Info.plist` entry throws a `StateError` that names it (instead of a mesh
   that silently sees nobody, or iOS terminating the app).
+- **Mistakes that used to fail silently now throw `ArgumentError`:** a
+  `userId` or `userName` over 128 characters and an empty `targetId` (other
+  phones dropped such messages), a BLE UUID that is not in full 128-bit
+  form (Android could not advertise it) and, with the nearby transport, a
+  `serviceName` the platforms refuse.
 - **Health.** `onActiveTransportsChanged`, `radioState`, `bleStatus` and
   `onBleStatusChanged`, `neighborCount`, `isSealed`.
 - **Test without phones.** `package:flutter_mesh_network/testing.dart` has

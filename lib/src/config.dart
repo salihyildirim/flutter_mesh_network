@@ -19,10 +19,12 @@ class MeshConfig {
   // Identity
   // ---------------------------------------------------------------------------
 
-  /// Service name used by the [TransportType.nearby] transport only: at most
-  /// 15 characters, lowercase letters, digits and hyphens (a Bonjour service
-  /// type on iOS, the Wi-Fi Aware service name on Android). Devices find each
-  /// other only under the same name. BLE does not use it.
+  /// Service name used by the [TransportType.nearby] transport only: 1–15
+  /// lowercase letters, digits and hyphens, with at least one letter, no
+  /// hyphen at either end and no two in a row (a Bonjour service type on
+  /// iOS, the Wi-Fi Aware service name on Android). Devices find each other
+  /// only under the same name. BLE does not use it; with the nearby
+  /// transport an invalid name throws when the network is created.
   final String serviceName;
 
   // ---------------------------------------------------------------------------
@@ -38,15 +40,17 @@ class MeshConfig {
   /// before enabling it.
   final Set<TransportType> transports;
 
-  /// GATT service UUID used for mesh communication. Only devices using
-  /// the same UUID see each other.
+  /// GATT service UUID used for mesh communication, in full 128-bit form
+  /// (`xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx`; anything else throws when the
+  /// network is created). Only devices using the same UUID see each other.
   ///
   /// The default is the public Nordic UART Service UUID, which unrelated
   /// gadgets advertise too. Generate your own pair (this and
   /// [bleTxCharUuid]) for a real app.
   final String bleServiceUuid;
 
-  /// GATT characteristic UUID that peers write mesh frames to.
+  /// GATT characteristic UUID that peers write mesh frames to, in full
+  /// 128-bit form.
   final String bleTxCharUuid;
 
   /// Duration of a single duty-cycled BLE scan window.

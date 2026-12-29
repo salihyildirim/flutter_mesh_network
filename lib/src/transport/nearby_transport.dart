@@ -18,8 +18,22 @@ import 'transport.dart';
 /// Frames travel base64-encoded over the native string channel, so sealing
 /// and validation are the same as on BLE.
 class NearbyTransport implements MeshTransport {
-  /// Creates the transport; nothing runs until [start].
-  NearbyTransport(this._config, this._codec);
+  /// Creates the transport; nothing runs until [start]. Throws
+  /// [ArgumentError] for a [MeshConfig.serviceName] the platforms refuse.
+  NearbyTransport(this._config, this._codec) {
+    final name = _config.serviceName;
+    if (!RegExp(r'^[a-z0-9-]{1,15}$').hasMatch(name) ||
+        !name.contains(RegExp('[a-z]')) ||
+        name.startsWith('-') ||
+        name.endsWith('-') ||
+        name.contains('--')) {
+      throw ArgumentError.value(
+          name,
+          'serviceName',
+          'Must be 1–15 lowercase letters, digits or hyphens, with a letter, '
+              'no hyphen at either end and no two hyphens in a row');
+    }
+  }
 
   static const _channel = MethodChannel('flutter_mesh_network/nearby');
 

@@ -113,7 +113,8 @@ Future<void> startMesh() async {
 ```
 
 - `userId` identifies the device: unique in the mesh and the same on every
-  start. Generate a random id once per install and store it.
+  start, 1–128 characters. Generate a random id once per install and store
+  it.
 - `networkKey` makes the network private (see [Security](#security)).
   Without one, anybody in range can read and forge messages.
 - `start()` completes even when Bluetooth is off: the mesh runs and picks
@@ -301,8 +302,8 @@ speed or background limits: those need real devices.
 ```dart
 MeshConfig(
   networkKey: teamKey,              // 32 bytes: private, sealed network
-  bleServiceUuid: '...',            // use your own pair of UUIDs in a real app
-  bleTxCharUuid: '...',
+  bleServiceUuid: '...',            // your own pair of full 128-bit UUIDs
+  bleTxCharUuid: '...',             // (xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx)
   maxHops: 10,                      // how far this phone relays
   messageTtl: Duration(hours: 6),   // lifetime of sendText messages
   sosTtl: Duration(hours: 24),
@@ -375,7 +376,9 @@ run on hardware, and it needs more setup: on Android declare
 `NSLocalNetworkUsageDescription` and `NSBonjourServices` with
 `_<serviceName>._tcp` and `_<serviceName>._udp`. Enable it with
 `MeshConfig(transports: {TransportType.ble, TransportType.nearby})` and
-call `requestPermissions(nearby: true)`.
+call `requestPermissions(nearby: true)`. `serviceName` is then 1–15
+lowercase letters, digits or hyphens (with a letter, no hyphen at either
+end, no two in a row).
 
 ## Troubleshooting
 

@@ -620,6 +620,47 @@ void main() {
       expect(() => ns[0].mesh.cancelSos(longitude: 32.8), throwsArgumentError);
     });
 
+    test('ids and names other devices would drop are refused at the source',
+        () async {
+      final ns = await network(['a', 'b']);
+      chain(ns);
+      final tooLong = 'x' * (MeshMessage.maxIdLength + 1);
+      final fresh = Node(air, 'c');
+      nodes.add(fresh);
+      expect(() => fresh.mesh.start(userId: tooLong, userName: 'x'),
+          throwsArgumentError);
+      expect(
+          () => fresh.mesh.start(
+              userId: 'c', userName: 'n' * (MeshMessage.maxNameLength + 1)),
+          throwsArgumentError);
+      expect(fresh.mesh.isRunning, isFalse);
+      expect(() => ns[0].mesh.sendText('x', targetId: ''), throwsArgumentError,
+          reason: 'null means everyone; an empty id is a mistake');
+      expect(() => ns[0].mesh.sendCommand('x', targetId: tooLong),
+          throwsArgumentError);
+      await settle();
+      expect(ns[1].received, isEmpty);
+      expect(ns[0].mesh.pendingCount, 0, reason: 'nothing was queued');
+    });
+
+    test('the longest id and name still get through, both ways', () async {
+      final id = 'i' * MeshMessage.maxIdLength;
+      final ns = await network(['b']);
+      final long = Node(air, id);
+      nodes.add(long);
+      air.link(long.radio, ns[0].radio);
+      await long.mesh
+          .start(userId: id, userName: 'n' * MeshMessage.maxNameLength);
+      await long.mesh.sendText('hi', targetId: 'b');
+      await settle();
+      expect(ns[0].received.single.senderId, id);
+      expect(
+          ns[0].received.single.senderName.length, MeshMessage.maxNameLength);
+      await ns[0].mesh.sendText('yo', targetId: id);
+      await settle();
+      expect(long.received.single.payload, 'yo');
+    });
+
     test('overlapping start and stop calls leave a consistent state', () async {
       final n = Node(air, 'a');
       nodes.add(n);

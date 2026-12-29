@@ -249,12 +249,12 @@ class MeshMessage {
       return v.toDouble();
     }
 
-    final id = text('id', _maxIdLength);
-    final from = text('from', _maxIdLength);
+    final id = text('id', maxIdLength);
+    final from = text('from', maxIdLength);
     if (id.isEmpty || from.isEmpty) throw const FormatException('Empty id');
     final to = json['to'];
     if (to != null &&
-        (to is! String || to.isEmpty || to.length > _maxIdLength)) {
+        (to is! String || to.isEmpty || to.length > maxIdLength)) {
       throw const FormatException('Invalid field "to"');
     }
 
@@ -281,7 +281,7 @@ class MeshMessage {
     if (via.length > max + 1) throw const FormatException('Route too long');
     final visited = <String>[
       for (final v in via)
-        if (v is String && v.isNotEmpty && v.length <= _maxIdLength)
+        if (v is String && v.isNotEmpty && v.length <= maxIdLength)
           v
         else
           throw const FormatException('Invalid route entry'),
@@ -303,7 +303,7 @@ class MeshMessage {
     return MeshMessage(
       id: id,
       senderId: from,
-      senderName: text('name', _maxNameLength),
+      senderName: text('name', maxNameLength),
       targetId: to as String?,
       type: type,
       priority: priority,
@@ -321,8 +321,12 @@ class MeshMessage {
   /// Absolute ceiling for a sender's hop limit on the wire.
   static const maxHopsCap = 64;
 
-  static const _maxIdLength = 128;
-  static const _maxNameLength = 128;
+  /// Longest user id a receiver accepts, in UTF-16 code units
+  /// ([String.length]). [MeshNetwork.start] refuses a longer one.
+  static const maxIdLength = 128;
+
+  /// Longest user name a receiver accepts, in UTF-16 code units.
+  static const maxNameLength = 128;
 
   @override
   bool operator ==(Object other) =>
