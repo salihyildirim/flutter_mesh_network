@@ -41,8 +41,9 @@ class MeshNetwork {
   ///
   /// Throws [ArgumentError] for a configuration that cannot work — a network
   /// key that is not 32 bytes, a BLE UUID that is not a full 128-bit UUID,
-  /// an invalid [MeshConfig.serviceName] with the nearby transport — and
-  /// [StateError] when another, undisposed instance exists.
+  /// a lifetime or interval that is not positive, an invalid
+  /// [MeshConfig.serviceName] with the nearby transport — and [StateError]
+  /// when another, undisposed instance exists.
   factory MeshNetwork({MeshConfig config = const MeshConfig()}) {
     if (_live != null) {
       throw StateError(
@@ -90,11 +91,37 @@ class MeshNetwork {
       this.config, this._transports, this._store, this._tokens, this.isSealed,
       {DateTime Function()? clock})
       : _router = MeshRouter(
-            config: config,
+            config: _checked(config),
             transports: _transports,
             store: _store,
             tokens: _tokens,
             clock: clock);
+
+  /// Settings no phone could work with fail here, in release builds too:
+  /// the asserts of [MeshConfig] run in debug builds only, and a const
+  /// constructor cannot compare durations.
+  static MeshConfig _checked(MeshConfig config) {
+    for (final (name, value) in [
+      ('messageTtl', config.messageTtl),
+      ('sosTtl', config.sosTtl),
+      ('commandTtl', config.commandTtl),
+      ('bleScanDuration', config.bleScanDuration),
+      ('bleRescanInterval', config.bleRescanInterval),
+      ('staleNodeThreshold', config.staleNodeThreshold),
+    ]) {
+      if (value <= Duration.zero) {
+        throw ArgumentError.value('$value', name, 'Must be positive');
+      }
+    }
+    if (config.maxClockSkew.isNegative) {
+      throw ArgumentError.value(
+          '${config.maxClockSkew}', 'maxClockSkew', 'Must not be negative');
+    }
+    RangeError.checkValueInInterval(config.maxHops, 1, 32, 'maxHops');
+    RangeError.checkValueInInterval(
+        config.maxPayloadBytes, 1, 48 * 1024, 'maxPayloadBytes');
+    return config;
+  }
 
   static MeshNetwork? _live;
 
@@ -317,7 +344,8 @@ class MeshNetwork {
   /// Whether a peer has accepted the message with [messageId] — asked right
   /// after a send: whether anybody in range took it. `false` while it waits
   /// for its first peer, and for a message this device no longer carries
-  /// (it expired, or the mesh was restarted since).
+  /// (it expired, a newer position beacon replaced it, or the mesh was
+  /// restarted since).
   bool isAccepted(String messageId) => _router.isAccepted(messageId);
 
   /// Emits whenever a node is discovered or updated.
@@ -556,7 +584,9 @@ class MeshNetwork {
     );
   }
 
-  /// Broadcasts the user's position as a beacon (three hops).
+  /// Broadcasts the user's position as a beacon (three hops). A position is
+  /// news until the next one: phones keep only a user's newest beacon for
+  /// those that come into range later.
   Future<MeshMessage> broadcastLocation({
     required double latitude,
     required double longitude,
@@ -591,11 +621,34 @@ class MeshNetwork {
   // History
   // ---------------------------------------------------------------------------
 
-  /// Stored messages, newest first (text and SOS unless [types] is given).
-  /// Empty when [MeshConfig.persistData] is off and the app restarted.
+  /// What this user sent and received — broadcasts and the messages
+  /// addressed to it — newest first (text and SOS unless [types] is given).
+  /// Messages this phone only carried for others are left out, as they are
+  /// on [onMessage]; before the first [start] the user is not known and
+  /// they are included.
+  ///
+  /// This is what the mesh still needs, not an archive: a message is
+  /// dropped once no copy of it could be accepted any more
+  /// ([MeshConfig.maxAge] after it was created, about a day by default).
+  /// Keep your own copy of what the app must not lose. Empty when
+  /// [MeshConfig.persistData] is off and the app restarted.
   Future<List<MeshMessage>> getMessages(
-          {int limit = 100, List<MessageType>? types}) =>
-      _store.getMessages(limit: limit, types: types);
+      {int limit = 100, List<MessageType>? types}) async {
+    final me = _userId;
+    if (limit <= 0) return [];
+    if (me == null) return _store.getMessages(limit: limit, types: types);
+    // The store does not know the user: ask for more until enough are left.
+    for (var ask = limit;; ask *= 2) {
+      final stored = await _store.getMessages(limit: ask, types: types);
+      final own = [
+        for (final m in stored)
+          if (m.isBroadcast || m.targetId == me || m.senderId == me) m,
+      ];
+      if (own.length >= limit || stored.length < ask) {
+        return own.take(limit).toList();
+      }
+    }
+  }
 
   /// Stored nodes.
   Future<List<MeshNode>> getNodes() => _store.getAllNodes();

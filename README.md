@@ -30,9 +30,9 @@ the network is gone.
 - **Guaranteed delivery.** A message is delivered when a path of phones
   exists before it expires. Nobody in range means nobody receives it.
 
-## Status of 0.2.0
+## Status of 0.2.1
 
-- **Verified in CI on every change:** 130+ automated tests, including the
+- **Verified in CI on every change:** 150+ automated tests, including the
   Bluetooth transport running on the real `flutter_blue_plus` Dart code
   over a simulated platform; a brand-new app with this package building
   for Android on every stable Flutter from 3.27 to the newest, and for iOS
@@ -309,7 +309,8 @@ speed or background limits: those need real devices.
 3. Each receiver drops copies it has seen, reports the message if it is for
    everyone or for this user, and passes it on to its own neighbours.
 4. Every phone keeps a message until it expires and offers it to each phone
-   that appears later (store and forward). Live messages survive an app
+   that appears later (store and forward), the most urgent first; of a
+   user's position beacons only the newest. Live messages survive an app
    restart.
 
 ## Configuration
@@ -366,7 +367,16 @@ read and forge. Use a key for anything beyond a demo.
 ## Limits
 
 - **Clocks.** Phones whose clocks differ by more than `maxClockSkew` cannot
-  exchange messages.
+  exchange messages. A node's SOS state and position follow the sender's
+  clock: after that clock is set back, the others keep what it sent before
+  until it has passed that time again.
+- **History.** `getMessages()` is what the mesh still needs, not an archive:
+  a message is dropped about a day after it was created
+  (`MeshConfig.maxAge`). Keep your own copy of what the app must not lose.
+- **Time zones.** Stored messages are dated in the phone's local time. If
+  the time zone changes between two runs of the app (travel, daylight
+  saving), the messages stored before it are read back shifted by the
+  difference, and expire that much early or late.
 - **iPhone in the background.** A backgrounded iPhone cannot be discovered
   by Android at all, and by another iPhone only with a patched
   `flutter_blue_plus_darwin` (9.0.5 drops the "overflow area" service
@@ -407,7 +417,8 @@ end, no two in a row).
 | `start()` returns but nothing happens                             | Bluetooth off or permission refused                  | Check `activeTransports`, `radioState`; call `requestPermissions()`    |
 | Phones do not find each other                                     | Different key or UUIDs; clocks over an hour apart; Location off on Android 11 and below; the iPhone app is in the background | Check each; see Limits      |
 | Android receives only while the app is open                       | No foreground service                                | Add one (type `connectedDevice`)                                       |
-| `ArgumentError` on send                                           | Payload over `maxPayloadBytes`                       | Send less, or raise the limit (48 KiB at most)                         |
+| `ArgumentError` on send                                           | Payload over `maxPayloadBytes`, or too large once encoded (quotes, backslashes and control characters grow) | Send less, or raise the limit (48 KiB at most) |
+| `ArgumentError` when the network is created                       | A setting that cannot work: the message names it     | Lifetimes and intervals must be positive; see Configuration           |
 | Nothing works in the iOS simulator                                | It has no Bluetooth                                  | Use devices, or `MeshSimulator` in tests                               |
 
 Set `MeshConfig(enableLogging: true)` to see what the mesh does. Logs never

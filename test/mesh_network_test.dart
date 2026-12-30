@@ -1,5 +1,7 @@
 import 'dart:async';
+import 'dart:typed_data';
 
+import 'package:fake_async/fake_async.dart';
 import 'package:flutter_mesh_network/flutter_mesh_network.dart';
 import 'package:flutter_mesh_network/src/transport/transport_selector.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -160,6 +162,70 @@ void main() {
       expect(ns[1].received, hasLength(1), reason: 'b is not written to again');
     });
 
+    test('a peer that appears later gets every live message, however many',
+        () async {
+      var now = DateTime(2026, 1, 1, 12);
+      final ns = [
+        for (final id in ['a', 'b', 'c']) Node(air, id, clock: () => now)
+      ];
+      nodes.addAll(ns);
+      for (final n in ns) {
+        await n.start();
+      }
+      air.link(ns[0].radio, ns[1].radio);
+      await ns[0].mesh.sendCommand('alarm', priority: MessagePriority.critical);
+      final sent = {'alarm'};
+      for (var i = 0; i < 90; i++) {
+        sent.add((await ns[0].mesh.sendText('m$i')).payload);
+      }
+      await settle();
+      expect(ns[1].received, hasLength(91));
+
+      // Everything is delivered already when c comes into range.
+      air.link(ns[0].radio, ns[2].radio);
+      for (var round = 0; round < 4; round++) {
+        now = now.add(const Duration(seconds: 3)); // past the flush gap
+        ns[0].radio.sight(ns[2].radio);
+        await settle();
+        expect(ns[2].received.first.payload, 'alarm',
+            reason: 'the most urgent still goes first');
+      }
+      expect({for (final m in ns[2].received) m.payload}, sent,
+          reason: 'what a round has no room for takes its turn in the next');
+      expect(ns[0].radio.frames, hasLength(2 * 91),
+          reason: 'once to each phone: offering again costs no air time');
+    });
+
+    test('a full queue drops what helps least, never the alarm', () async {
+      var now = DateTime(2026, 1, 1, 12);
+      final ns = [
+        for (final id in ['a', 'b']) Node(air, id, clock: () => now)
+      ];
+      nodes.addAll(ns);
+      for (final n in ns) {
+        await n.start();
+      }
+      await ns[0].mesh.sendCommand('alarm', priority: MessagePriority.critical);
+      await ns[0].mesh.sendCommand('chatter', priority: MessagePriority.low);
+      for (var i = 0; i < 500; i++) {
+        await ns[0].mesh.sendText('m$i');
+      }
+      expect(ns[0].mesh.pendingCount, 500, reason: 'two had to go');
+
+      air.link(ns[0].radio, ns[1].radio);
+      for (var round = 0; round < 30 && ns[1].received.length < 500; round++) {
+        now = now.add(const Duration(seconds: 3)); // past the flush gap
+        ns[0].radio.sight(ns[1].radio);
+        await settle();
+      }
+      final got = {for (final m in ns[1].received) m.payload};
+      expect(got, hasLength(500));
+      expect(got, contains('alarm'));
+      expect(got, isNot(contains('chatter')),
+          reason: 'low priority goes before anything else');
+      expect(ns[1].received.first.payload, 'alarm');
+    });
+
     test('a peer sighted right after another is served when the flush gap ends',
         () async {
       final ns = await network(['a', 'b', 'c']);
@@ -202,6 +268,49 @@ void main() {
       expect(ns[1].received, hasLength(1));
       expect(ns[2].received.single.type, MessageType.sos,
           reason: 'c missed the first round: the flush runs once more');
+    });
+
+    test(
+        'a waiting message goes out at the next retry: sooner in an emergency, later on a low battery',
+        () {
+      fakeAsync((async) {
+        final a = Node(air, 'a');
+        final b = Node(air, 'b');
+        a.start();
+        b.start();
+        async.flushMicrotasks();
+
+        void sendOutOfRange(String text) {
+          air.unlink(a.radio, b.radio);
+          a.mesh.sendText(text);
+          async.flushMicrotasks();
+          air.link(a.radio, b.radio); // in range again, and no sighting says so
+        }
+
+        bool got(String text) => b.received.any((m) => m.payload == text);
+
+        sendOutOfRange('balanced');
+        async.elapse(const Duration(seconds: 29));
+        expect(got('balanced'), isFalse);
+        async.elapse(const Duration(seconds: 1));
+        expect(got('balanced'), isTrue);
+
+        a.mesh.setStrategy(TransportStrategy.emergency);
+        sendOutOfRange('emergency');
+        async.elapse(const Duration(seconds: 10));
+        expect(got('emergency'), isTrue);
+
+        a.mesh.setBatteryLevel(0.1);
+        sendOutOfRange('low battery');
+        async.elapse(const Duration(seconds: 119));
+        expect(got('low battery'), isFalse);
+        async.elapse(const Duration(seconds: 1));
+        expect(got('low battery'), isTrue);
+
+        a.mesh.dispose();
+        b.mesh.dispose();
+        async.flushMicrotasks();
+      });
     });
 
     test('live messages survive stop and start', () async {
@@ -465,6 +574,141 @@ void main() {
           [MessageType.sosCancel, MessageType.sos]);
       expect(ns[1].mesh.knownNodes['a']!.status, NodeStatus.active);
     });
+
+    test('what arrives late after an app restart does not undo a newer SOS',
+        () async {
+      final ns = await network(['a', 'h']);
+      chain(ns);
+      await ns[0].mesh.sendSos(latitude: 1, longitude: 1);
+      await Future<void>.delayed(const Duration(milliseconds: 5));
+      await ns[0].mesh.cancelSos();
+      await Future<void>.delayed(const Duration(milliseconds: 5));
+      await ns[0].mesh.sendSos(latitude: 3, longitude: 3);
+      await settle();
+      final frames = [
+        for (final f in ns[0].radio.frames)
+          Uint8List.sublistView(f, Frame.headerLength)
+      ];
+
+      // b hears the newest SOS only; then its app is killed and started
+      // again: nothing but the store survives.
+      final store = MemoryMeshStore();
+      Future<(MeshNetwork, FakeRadio)> launch() async {
+        final radio = FakeRadio(air, const MeshConfig());
+        final mesh = MeshNetwork.custom(
+            config: const MeshConfig(), transports: [radio], store: store);
+        addTearDown(mesh.dispose);
+        await mesh.start(userId: 'b', userName: 'B');
+        return (mesh, radio);
+      }
+
+      final (killed, before) = await launch();
+      before.hear(frames[2]);
+      await settle();
+      await killed.stop();
+
+      final (b, radio) = await launch();
+      radio.hear(frames[1]); // the cancellation from before that SOS
+      await settle();
+      radio.hear(frames[0]); // and the first SOS
+      await settle();
+      final a = b.knownNodes['a']!;
+      expect(a.status, NodeStatus.sos);
+      expect((a.latitude, a.longitude), (3.0, 3.0));
+    });
+
+    test('a position that arrives late does not replace a newer one', () async {
+      final ns = await network(['a', 'b', 'c']);
+      air.link(ns[0].radio, ns[1].radio);
+      await ns[0].mesh.broadcastLocation(latitude: 1, longitude: 1);
+      await Future<void>.delayed(const Duration(milliseconds: 5));
+      await ns[0].mesh.broadcastLocation(latitude: 2, longitude: 2);
+      await settle();
+      // c hears the two the other way round, as it would over two paths.
+      for (final frame in ns[0].radio.frames.reversed) {
+        ns[2].radio.hear(Uint8List.sublistView(frame, Frame.headerLength));
+      }
+      await settle();
+      expect(ns[2].received, hasLength(2));
+      final a = ns[2].mesh.knownNodes['a']!;
+      expect((a.latitude, a.longitude), (2.0, 2.0));
+    });
+
+    test('a phone that appears later is told the newest position, and only it',
+        () async {
+      var now = DateTime(2026, 1, 1, 12);
+      final ns = [
+        for (final id in ['a', 'b', 'c', 'd']) Node(air, id, clock: () => now)
+      ];
+      nodes.addAll(ns);
+      for (final n in ns) {
+        await n.start();
+      }
+      air.link(ns[0].radio, ns[1].radio);
+      for (var i = 1; i <= 5; i++) {
+        await ns[0]
+            .mesh
+            .broadcastLocation(latitude: i.toDouble(), longitude: 30);
+        now = now.add(const Duration(seconds: 30));
+      }
+      await settle();
+      expect(ns[1].mesh.knownNodes['a']!.latitude, 5);
+
+      // c meets a itself, d meets b, which relays for a.
+      air.link(ns[0].radio, ns[2].radio);
+      air.link(ns[1].radio, ns[3].radio);
+      now = now.add(const Duration(seconds: 3)); // past the flush gap
+      ns[0].radio.sight(ns[2].radio);
+      ns[1].radio.sight(ns[3].radio);
+      await settle();
+      for (final late in [ns[2], ns[3]]) {
+        expect(late.received.single.latitude, 5,
+            reason: 'a position is news until the next one');
+        expect(late.mesh.knownNodes['a']!.latitude, 5);
+      }
+    });
+
+    test(
+        'a new position goes out even when the clock was set back since the last',
+        () async {
+      var now = DateTime(2026, 1, 1, 12);
+      final ns = [
+        for (final id in ['a', 'b']) Node(air, id, clock: () => now)
+      ];
+      nodes.addAll(ns);
+      for (final n in ns) {
+        await n.start();
+      }
+      await ns[0].mesh.broadcastLocation(latitude: 1, longitude: 30);
+      now = now.subtract(const Duration(minutes: 5));
+      await ns[0].mesh.broadcastLocation(latitude: 2, longitude: 30);
+      expect(ns[0].mesh.pendingCount, 1);
+
+      air.link(ns[0].radio, ns[1].radio);
+      ns[0].radio.sight(ns[1].radio);
+      await settle();
+      expect(ns[1].received.single.latitude, 2);
+    });
+
+    test('only the newest beacon waits for the next phone, after a restart too',
+        () async {
+      final ns = await network(['a', 'b']);
+      for (var i = 1; i <= 3; i++) {
+        await ns[0]
+            .mesh
+            .broadcastLocation(latitude: i.toDouble(), longitude: 30);
+        await Future<void>.delayed(const Duration(milliseconds: 5));
+      }
+      expect(ns[0].mesh.pendingCount, 1);
+      await ns[0].mesh.stop();
+      await ns[0].start();
+      expect(ns[0].mesh.pendingCount, 1);
+
+      air.link(ns[0].radio, ns[1].radio);
+      ns[0].radio.sight(ns[1].radio);
+      await settle();
+      expect(ns[1].received.single.latitude, 3);
+    });
   });
 
   group('first acceptance', () {
@@ -634,6 +878,22 @@ void main() {
       expect(() => ns[0].mesh.cancelSos(longitude: 32.8), throwsArgumentError);
     });
 
+    test('a payload that fits as text but not once encoded is refused at once',
+        () async {
+      final ns = await network(['a', 'b']);
+      chain(ns);
+      // A control character is six bytes on the wire.
+      expect(() => ns[0].mesh.sendText('\u0001' * 11000), throwsArgumentError);
+      await settle();
+      expect(ns[0].mesh.pendingCount, 0);
+      expect(await ns[0].mesh.getMessages(), isEmpty,
+          reason: 'not stored, not reported: it never existed');
+
+      await ns[0].mesh.sendText('"' * 16000); // doubles, and still fits
+      await settle();
+      expect(ns[1].received.single.payload, hasLength(16000));
+    });
+
     test('ids and names other devices would drop are refused at the source',
         () async {
       final ns = await network(['a', 'b']);
@@ -722,6 +982,88 @@ void main() {
       final history = await ns[1].mesh.getMessages();
       expect(history.single.payload, 'bir');
     });
+
+    test('history is what this user sent and received, not what it carried',
+        () async {
+      final ns = await network(['a', 'b', 'c']);
+      chain(ns);
+      await ns[0].mesh.sendText('herkese');
+      await ns[0].mesh.sendText('yalnız c', targetId: 'c');
+      await ns[1].mesh.sendText('b den a ya', targetId: 'a');
+      await settle();
+      Future<Set<String>> history(Node n) async =>
+          {for (final m in await n.mesh.getMessages()) m.payload};
+      expect(await history(ns[0]), {'herkese', 'yalnız c', 'b den a ya'});
+      expect(await history(ns[1]), {'herkese', 'b den a ya'},
+          reason: 'b relayed "yalnız c" and never reported it');
+      expect(await history(ns[2]), {'herkese', 'yalnız c'});
+    });
+
+    test('history fills its limit past the messages carried for others',
+        () async {
+      final ns = await network(['a', 'b', 'c']);
+      chain(ns);
+      for (var i = 0; i < 3; i++) {
+        await ns[0].mesh.sendText('herkese $i');
+      }
+      for (var i = 0; i < 5; i++) {
+        await ns[0].mesh.sendText('yalnız c $i', targetId: 'c'); // the newest
+      }
+      await settle();
+      final history = await ns[1].mesh.getMessages(limit: 3);
+      expect({for (final m in history) m.payload},
+          {'herkese 0', 'herkese 1', 'herkese 2'});
+      expect(await ns[1].mesh.getMessages(limit: 2), hasLength(2));
+      expect(await ns[1].mesh.getMessages(limit: 0), isEmpty);
+    });
+
+    test('what could not be accepted again is dropped from the store at start',
+        () async {
+      final store = MemoryMeshStore();
+      final now = DateTime.now();
+      final old = now.subtract(const Duration(hours: 30));
+      await store.insertMessage(MeshMessage(
+          id: 'old',
+          senderId: 'x',
+          senderName: 'X',
+          type: MessageType.text,
+          priority: MessagePriority.normal,
+          payload: 'eski',
+          createdAt: old,
+          expiresAt: old.add(const Duration(hours: 6))));
+      await store.upsertNode(MeshNode(
+          id: 'gone',
+          name: 'Gone',
+          lastSeen: now.subtract(const Duration(days: 8))));
+      await store.upsertNode(MeshNode(id: 'near', name: 'Near', lastSeen: now));
+      final mesh = MeshNetwork.custom(
+          config: const MeshConfig(),
+          transports: [FakeRadio(air, const MeshConfig())],
+          store: store);
+      expect(await mesh.getMessages(), hasLength(1),
+          reason: 'before the first start: whatever the store holds');
+      await mesh.start(userId: 'a', userName: 'A');
+      expect(await store.getMessages(), isEmpty,
+          reason: 'a phone that never runs for long must not keep it for ever');
+      expect(mesh.knownNodes.keys, ['near']);
+      expect([for (final n in await mesh.getNodes()) n.id], ['near']);
+      await mesh.dispose();
+    });
+
+    test('settings no phone could work with are refused at creation', () {
+      for (final config in const [
+        MeshConfig(messageTtl: Duration.zero),
+        MeshConfig(sosTtl: Duration(seconds: -1)),
+        MeshConfig(commandTtl: Duration.zero),
+        MeshConfig(bleScanDuration: Duration.zero),
+        MeshConfig(bleRescanInterval: Duration.zero),
+        MeshConfig(staleNodeThreshold: Duration.zero),
+        MeshConfig(maxClockSkew: Duration(seconds: -1)),
+      ]) {
+        expect(() => MeshNetwork.custom(config: config, transports: const []),
+            throwsArgumentError);
+      }
+    });
   });
 
   group('TransportSelector', () {
@@ -762,6 +1104,19 @@ void main() {
           [TransportType.ble, TransportType.nearby]);
     });
 
+    test('retries slow down to save power and speed up in an emergency', () {
+      Duration every(TransportStrategy s, [double? battery]) =>
+          selector.retryInterval(s, battery);
+      expect(every(TransportStrategy.emergency), const Duration(seconds: 10));
+      expect(
+          every(TransportStrategy.maxPerformance), const Duration(seconds: 15));
+      expect(every(TransportStrategy.balanced), const Duration(seconds: 30));
+      expect(every(TransportStrategy.lowPower), const Duration(seconds: 60));
+      expect(
+          every(TransportStrategy.emergency, 0.1), const Duration(seconds: 120),
+          reason: 'an almost empty battery comes first');
+    });
+
     test('a message is never left without a road', () {
       expect(
           selector.select(
@@ -777,6 +1132,109 @@ void main() {
               batteryLevel: null,
               running: const {}),
           isEmpty);
+    });
+  });
+
+  group('MeshConfig', () {
+    List<Object?> fields(MeshConfig c) => [
+          c.serviceName,
+          c.transports,
+          c.bleServiceUuid,
+          c.bleTxCharUuid,
+          c.bleScanDuration,
+          c.bleRescanInterval,
+          c.commercialBleLicense,
+          c.networkKey,
+          c.maxClockSkew,
+          c.maxHops,
+          c.messageTtl,
+          c.sosTtl,
+          c.commandTtl,
+          c.maxPayloadBytes,
+          c.strategy,
+          c.persistData,
+          c.databaseName,
+          c.staleNodeThreshold,
+          c.enableLogging,
+        ];
+
+    test('copyWith changes what it is given and keeps the rest', () {
+      const base = MeshConfig();
+      final teamKey = key();
+      final changed = base.copyWith(
+        serviceName: 'team',
+        transports: {TransportType.ble, TransportType.nearby},
+        bleServiceUuid: '11111111-2222-3333-4444-555555555555',
+        bleTxCharUuid: '11111111-2222-3333-4444-666666666666',
+        bleScanDuration: const Duration(seconds: 3),
+        bleRescanInterval: const Duration(seconds: 7),
+        commercialBleLicense: true,
+        networkKey: teamKey,
+        maxClockSkew: const Duration(minutes: 9),
+        maxHops: 4,
+        messageTtl: const Duration(hours: 2),
+        sosTtl: const Duration(hours: 3),
+        commandTtl: const Duration(minutes: 4),
+        maxPayloadBytes: 512,
+        strategy: TransportStrategy.lowPower,
+        persistData: false,
+        databaseName: 'team.db',
+        staleNodeThreshold: const Duration(days: 2),
+        enableLogging: !base.enableLogging,
+      );
+      expect(fields(changed), [
+        'team',
+        {TransportType.ble, TransportType.nearby},
+        '11111111-2222-3333-4444-555555555555',
+        '11111111-2222-3333-4444-666666666666',
+        const Duration(seconds: 3),
+        const Duration(seconds: 7),
+        true,
+        teamKey,
+        const Duration(minutes: 9),
+        4,
+        const Duration(hours: 2),
+        const Duration(hours: 3),
+        const Duration(minutes: 4),
+        512,
+        TransportStrategy.lowPower,
+        false,
+        'team.db',
+        const Duration(days: 2),
+        !base.enableLogging,
+      ]);
+      expect(fields(changed.copyWith()), fields(changed));
+      expect(fields(base.copyWith()), fields(base));
+    });
+  });
+
+  group('MeshNode', () {
+    MeshNode at(double? latitude, double? longitude) => MeshNode(
+        id: 'n',
+        name: 'N',
+        lastSeen: DateTime.now(),
+        latitude: latitude,
+        longitude: longitude);
+
+    test('distanceTo is the distance over the ground, in metres', () {
+      // One degree of a great circle on a sphere of 6371 km.
+      expect(at(0, 0).distanceTo(at(1, 0)), closeTo(111195, 1));
+      expect(at(0, 0).distanceTo(at(0, 1)), closeTo(111195, 1));
+      expect(at(41, 29).distanceTo(at(41, 29)), 0);
+      expect(at(41, 29).distanceTo(at(null, null)), isNull,
+          reason: 'no position, no distance');
+    });
+
+    test('a node is online while it was heard from recently', () {
+      final now = DateTime.now();
+      MeshNode seen(Duration ago) =>
+          MeshNode(id: 'n', name: 'N', lastSeen: now.subtract(ago));
+      expect(seen(const Duration(minutes: 1)).isOnline(), isTrue);
+      expect(seen(const Duration(minutes: 6)).isOnline(), isFalse);
+      expect(
+          seen(const Duration(minutes: 6))
+              .isOnline(threshold: const Duration(minutes: 10)),
+          isTrue);
     });
   });
 }

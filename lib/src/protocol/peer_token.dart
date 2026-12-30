@@ -118,7 +118,7 @@ class PeerTokens {
 
   static List<int> _deriveNetTag(List<int>? key) {
     if (key == null) return const [0, 0]; // the open network
-    return DartHmac.sha256()
+    return _hmac
         .calculateMacSync(utf8.encode('flutter_mesh_network/net'),
             secretKeyData: SecretKeyData(key), nonce: const [])
         .bytes

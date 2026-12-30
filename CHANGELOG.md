@@ -1,3 +1,57 @@
+## 0.2.1
+
+Fixes from a line-by-line review of 0.2.0, each with a test that fails
+without it. No API or wire change: 0.2.1 phones talk to 0.2.0 phones.
+
+### Fixed
+
+- A phone that came into range later got only 20 of the messages still
+  alive, however long it stayed. Every live message is offered now: the
+  most urgent first, the rest in turns.
+- A phone that came into range later showed a teammate's oldest position
+  still on the air instead of the newest. An older position no longer
+  replaces a newer one.
+- After the app was restarted, an older message that arrived late could
+  undo a newer one: a cancellation from before the current SOS cleared it,
+  an earlier position replaced the newest. What was received before the
+  restart counts again.
+- `getMessages()` also returned the directed messages a phone had only
+  relayed for others. It returns what this user sent and received.
+- A payload within `maxPayloadBytes` that no longer fits a frame once
+  encoded (mostly quotes, backslashes or control characters) was accepted
+  and never delivered. Sending it throws `ArgumentError`.
+- Old messages were removed from the database only after 30 minutes of
+  running, so an app used in short sessions kept them for ever. They are
+  removed at `start()` as well.
+- A `MeshConfig` with a zero or negative lifetime or interval was accepted
+  in release builds and delivered nothing. Creating the network throws
+  `ArgumentError`.
+- In release builds every error line of the log ended in ": null".
+
+### Changed
+
+- Of a user's position beacons (`broadcastLocation`) only the newest is
+  kept for the phones that appear later: less radio time, and the position
+  they get is the current one. `isAccepted` is `false` for a beacon that a
+  newer one replaced.
+- With logging on, the log says why a readable message was refused ("Too
+  old", "Created in the future", "Payload too large"): the signs of clocks
+  that are apart or of different limits.
+- `MeshMessage.canForward` and `MeshStore.messageExists` are deprecated.
+  The mesh never used them; they go in 0.3.0.
+
+### Known limits
+
+- Stored messages are dated in the phone's local time: after a time-zone
+  change between two runs of the app they are read back shifted by the
+  difference (see "Limits" in the README).
+- Still not field-tested on physical phones.
+
+### Tests
+
+- 150+ unit tests. The SQLite store now runs on a real SQLite in the test
+  suite, including a database written by 0.1.3.
+
 ## 0.2.0
 
 A rewrite of the protocol, the routing and the native layers.

@@ -1,6 +1,6 @@
 name: flutter_mesh_network
 description: "Offline mesh networking for Flutter: encrypted phone-to-phone messaging over Bluetooth LE between Android and iOS, with relaying and store-and-forward. No internet needed."
-version: 0.2.0
+version: 0.2.1
 homepage: https://github.com/salihyildirim/flutter_mesh_network
 repository: https://github.com/salihyildirim/flutter_mesh_network
 issue_tracker: https://github.com/salihyildirim/flutter_mesh_network/issues
@@ -30,6 +30,10 @@ dev_dependencies:
   # Tests stand in for the Bluetooth stack (see test/radio_state_test.dart).
   flutter_blue_plus_platform_interface: ^9.0.4
   skills_lint: ^0.5.2
+  # The retry timer runs on a fake clock (see test/mesh_network_test.dart).
+  fake_async: ^1.3.3
+  # The SQLite store runs on a real SQLite (see test/sqlite_store_test.dart).
+  sqflite_common_ffi: ^2.4.0+3
 
 flutter:
   plugin:

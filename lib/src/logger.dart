@@ -29,7 +29,10 @@ class MeshLogger {
   static void error(String tag, String message, [Object? error]) {
     if (!enabled) return;
     dev.log('[$tag] $message', name: 'mesh.error', error: error, level: 1000);
-    if (kReleaseMode) debugPrint('[mesh.error][$tag] $message: $error');
+    if (kReleaseMode) {
+      debugPrint(
+          '[mesh.error][$tag] $message${error == null ? '' : ': $error'}');
+    }
   }
 
   static void _log(String message, {required String name}) {

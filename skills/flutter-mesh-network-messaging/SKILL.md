@@ -21,12 +21,16 @@ description: >-
 * `MeshMessage.createdAt` is the sender's clock and may be wrong. Order a
   conversation by arrival, or accept small disorder.
 * `hopCount` is 0 for a message heard directly from its sender.
+* `getMessages()` returns what this user sent and received for about a day
+  (`MeshConfig.maxAge`). It is not an archive: keep what the app must not
+  lose in your own model.
 
 ### Sending
 
 * Payloads are strings of at most `MeshConfig.maxPayloadBytes` UTF-8 bytes
-  (16 KiB by default, 48 KiB at most). Larger ones throw `ArgumentError`.
-  Do not send files or images.
+  (16 KiB by default, 48 KiB at most). Larger ones throw `ArgumentError`,
+  and so does a smaller one made mostly of quotes, backslashes or control
+  characters, which grow when encoded. Do not send files or images.
 * Sending while the mesh is not running throws `StateError`.
 * A send future completes after the first delivery round, which can take
   seconds. Never block the UI on it: update the screen from `onMessage`.
@@ -74,7 +78,8 @@ description: >-
 * Receivers see `MessageType.sos` and `MessageType.sosCancel` on
   `onMessage`, and `NodeStatus.sos` on the node.
 * `broadcastLocation` beacons are low priority and travel three hops. Send
-  them on a timer of 30 seconds or more, never in a loop.
+  them on a timer of 30 seconds or more, never in a loop. Phones keep only
+  a user's newest beacon for those that come into range later.
 
 ### Sharing Bluetooth with other code
 

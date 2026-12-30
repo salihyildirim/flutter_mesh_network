@@ -5,6 +5,7 @@ import 'package:cryptography/cryptography.dart';
 import 'package:cryptography/dart.dart';
 
 import '../config.dart';
+import '../logger.dart';
 import '../models/mesh_message.dart';
 import 'frame.dart';
 
@@ -96,13 +97,21 @@ class MeshCodec {
       }
       final map = jsonDecode(utf8.decode(json));
       if (map is! Map<String, dynamic>) return null;
-      return MeshMessage.fromWire(
-        map,
-        receivedAt: receivedAt ?? DateTime.now(),
-        maxTtl: _maxTtl,
-        maxClockSkew: _maxClockSkew,
-        maxPayloadBytes: _maxPayloadBytes,
-      );
+      try {
+        return MeshMessage.fromWire(
+          map,
+          receivedAt: receivedAt ?? DateTime.now(),
+          maxTtl: _maxTtl,
+          maxClockSkew: _maxClockSkew,
+          maxPayloadBytes: _maxPayloadBytes,
+        );
+      } on FormatException catch (e) {
+        // Why a readable message was refused (clocks apart, a larger payload
+        // limit on the other phone) is what an integrator needs to know.
+        // These texts are fixed: nothing of the message is in them.
+        MeshLogger.mesh('Rejected a message: ${e.message}');
+        return null;
+      }
     } on Object {
       return null;
     }

@@ -58,9 +58,6 @@ class BlePeripheralHandler(private val context: Context) {
 
         /** AdvertiseCallback.ADVERTISE_FAILED_INTERNAL_ERROR, reused for "service not added". */
         private const val ERROR_INTERNAL = 4
-
-        /** AdvertiseCallback.ADVERTISE_FAILED_FEATURE_UNSUPPORTED: no advertiser at all. */
-        private const val ERROR_UNSUPPORTED = 5
     }
 
     private val rxWakeLock: PowerManager.WakeLock? by lazy {
@@ -77,8 +74,10 @@ class BlePeripheralHandler(private val context: Context) {
     private var channel: MethodChannel? = null
 
     private var advertiser: BluetoothLeAdvertiser? = null
-    private var server: BluetoothGattServer? = null
-    private var txUuid: UUID? = null
+
+    // Written on the main thread, read by the GATT callbacks on binder threads.
+    @Volatile private var server: BluetoothGattServer? = null
+    @Volatile private var txUuid: UUID? = null
     private var advertising = false
     private var serving = false
     private var logging = false
@@ -135,7 +134,7 @@ class BlePeripheralHandler(private val context: Context) {
         }
         return try {
             // From Android 8 (our minimum) every device gets an advertiser and a
-            // missing feature arrives as onStartFailure(ERROR_UNSUPPORTED). A
+            // missing feature arrives as onStartFailure(FEATURE_UNSUPPORTED). A
             // null here means the radio is between states: worth a retry.
             val adv = adapter.bluetoothLeAdvertiser ?: run {
                 log("Advertiser not ready")

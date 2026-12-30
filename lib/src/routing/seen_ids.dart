@@ -33,9 +33,6 @@ class SeenIds {
   /// How many ids are held, expired ones included until room is needed.
   int get length => _until.length;
 
-  /// Forgets everything.
-  void clear() => _until.clear();
-
   void _makeRoom(DateTime now) {
     final t = now.millisecondsSinceEpoch;
     _until.removeWhere((_, u) => u <= t);

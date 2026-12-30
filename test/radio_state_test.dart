@@ -138,6 +138,9 @@ void main() {
     expect(
         () => MeshNetwork(config: MeshConfig(networkKey: List.filled(16, 1))),
         throwsArgumentError);
+    expect(
+        () => MeshNetwork(config: const MeshConfig(messageTtl: Duration.zero)),
+        throwsArgumentError);
     // BLE does not use the service name, and the one-instance rule was not
     // tripped by the failed attempts.
     final mesh = MeshNetwork(

@@ -99,6 +99,8 @@ class MeshMessage {
   bool get isBroadcast => targetId == null;
 
   /// Whether the sender's hop limit still allows forwarding.
+  @Deprecated('Not what decides relaying: every node applies its own '
+      'MeshConfig.maxHops as well. Will be removed in 0.3.0.')
   bool get canForward => hopCount < maxHops && !isExpired;
 
   /// Whether [nodeId] has already processed this copy of the message.

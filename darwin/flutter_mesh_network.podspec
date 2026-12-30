@@ -5,7 +5,7 @@
 #
 Pod::Spec.new do |s|
   s.name             = 'flutter_mesh_network'
-  s.version          = '0.2.0'
+  s.version          = '0.2.1'
   s.summary          = 'Offline mesh networking for Flutter over Bluetooth LE and MultipeerConnectivity.'
   s.description      = <<-DESC
 Offline mesh networking for Flutter: encrypted device-to-device messaging over

@@ -9,6 +9,8 @@ abstract interface class MeshStore {
   Future<bool> insertMessage(MeshMessage message);
 
   /// Whether a message with [id] is stored.
+  @Deprecated('The mesh does not call it: insertMessage answers the '
+      'question. Will be removed in 0.3.0.')
   Future<bool> messageExists(String id);
 
   /// Most recent messages first, optionally filtered by [types] (text and

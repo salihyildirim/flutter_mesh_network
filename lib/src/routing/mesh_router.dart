@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:math';
 
 import '../config.dart';
@@ -6,6 +7,7 @@ import '../logger.dart';
 import '../models/enums.dart';
 import '../models/mesh_message.dart';
 import '../models/mesh_node.dart';
+import '../protocol/frame.dart';
 import '../protocol/peer_token.dart';
 import '../storage/mesh_store.dart';
 import '../transport/transport.dart';
@@ -22,6 +24,9 @@ class _Pending {
 
   /// Reported on `MeshRouter.accepted` already.
   bool announced = false;
+
+  /// The retry round that offered it last (see `MeshRouter._retryPending`).
+  int offered = 0;
 
   /// Whether a peer whose identity is known accepted it. Keys starting with
   /// `?` are peers a transport could not identify (see
@@ -67,8 +72,9 @@ class MeshRouter {
   /// Messages kept for gossip; beyond this the least useful go.
   static const _maxQueued = 500;
 
-  /// Messages offered per retry round, so a newcomer is not flooded with
-  /// hundreds of old beacons before it gets the SOS.
+  /// Messages a retry round offers first, by urgency, so a newcomer is not
+  /// flooded with hundreds of old beacons before it gets the SOS. As many
+  /// again come from the rest of the queue, in turns.
   static const _offerBudget = 20;
 
   /// Live messages re-queued from the store on start.
@@ -105,6 +111,9 @@ class MeshRouter {
   /// an old SOS must not overwrite its newer cancellation.
   final _sosClock = <String, int>{};
 
+  /// The same for positions: an older one must not replace a newer one.
+  final _positionClock = <String, int>{};
+
   final _messageStream = StreamController<MeshMessage>.broadcast();
   final _acceptedStream = StreamController<MeshMessage>.broadcast();
   final _nodeStream = StreamController<MeshNode>.broadcast();
@@ -115,6 +124,7 @@ class MeshRouter {
   DateTime? _lastFlush;
   bool _flushing = false;
   bool _flushAgain = false;
+  int _round = 0;
 
   /// Messages this node received (addressed to it or to everyone) and the
   /// ones it sent itself.
@@ -167,6 +177,9 @@ class MeshRouter {
         ..add(t.messages.listen(_onReceived))
         ..add(t.sightings.listen(_onSighting));
     }
+    // Before anything is read back: a phone that never runs for long would
+    // otherwise never drop what it stored.
+    await _cleanup();
     final now = _now();
     try {
       for (final n in await _store.getAllNodes()) {
@@ -176,12 +189,13 @@ class MeshRouter {
       // again; receivers drop the copies they already have.
       for (final m in await _store.getLiveMessages(now, limit: _restoreLimit)) {
         _seen.add(m.id, m.createdAt.add(_config.maxAge), now: now);
+        _recall(m);
         final mine = m.senderId == userId || m.hasVisited(userId);
         final limit = min(m.maxHops, _config.maxHops);
         if (mine) {
-          _queue.add(_Pending(m));
+          _enqueue(_Pending(m));
         } else if (m.targetId != userId && m.hopCount < limit) {
-          _queue.add(_Pending(m.forwarded(userId)));
+          _enqueue(_Pending(m.forwarded(userId)));
         }
       }
     } catch (e) {
@@ -292,6 +306,7 @@ class MeshRouter {
       expiresAt: now.add(ttl),
       visitedNodes: [userId],
     );
+    _checkFits(message, now);
     _seen.add(message.id, now.add(_config.maxAge), now: now);
     await _persist(message);
     _emit(message);
@@ -335,6 +350,10 @@ class MeshRouter {
 
   /// Floods a location beacon (three hops: it is only of local interest).
   Future<MeshMessage> broadcastLocation(double latitude, double longitude) {
+    // This device's newest position is the one it sends last, whatever its
+    // clock says (it may have been set back since the one still waiting).
+    _queue.removeWhere((p) =>
+        p.message.type == MessageType.beacon && p.message.senderId == _userId);
     return send(
       type: MessageType.beacon,
       priority: MessagePriority.low,
@@ -421,6 +440,7 @@ class MeshRouter {
   void _updateSender(MeshMessage message, DateTime now) {
     final previous = _nodes[message.senderId];
     final status = _statusAfter(message, previous);
+    final (latitude, longitude) = _positionAfter(message, previous);
     // A relayed copy says nothing about the sender's presence now: date it
     // by its creation (the sender's clock) rather than by its arrival.
     final heard = message.hopCount == 0 || message.createdAt.isAfter(now)
@@ -430,8 +450,8 @@ class MeshRouter {
       id: message.senderId,
       name: message.senderName,
       status: status,
-      latitude: message.latitude ?? previous?.latitude,
-      longitude: message.longitude ?? previous?.longitude,
+      latitude: latitude,
+      longitude: longitude,
       connectionType: previous?.connectionType,
       lastSeen: previous != null && previous.lastSeen.isAfter(heard)
           ? previous.lastSeen
@@ -441,6 +461,38 @@ class MeshRouter {
       signalAt: previous?.signalAt,
     );
     _putNode(node, previous: previous);
+  }
+
+  /// The sender's position after [message]: the one it carries, unless a
+  /// newer message has given one already. Messages do not arrive in the
+  /// order they were sent: a phone that comes into range is offered the
+  /// newest first.
+  (double?, double?) _positionAfter(MeshMessage message, MeshNode? previous) {
+    final at = message.createdAt.millisecondsSinceEpoch;
+    final newest = _positionClock[message.senderId];
+    if (message.latitude == null ||
+        message.longitude == null ||
+        (newest != null && at < newest)) {
+      return (previous?.latitude, previous?.longitude);
+    }
+    if (_positionClock.length >= 4096) _positionClock.clear();
+    _positionClock[message.senderId] = at;
+    return (message.latitude, message.longitude);
+  }
+
+  /// Dates what the nodes were stored with, from a message received before
+  /// a restart: without it a late copy of something older (a cancellation
+  /// from before the SOS, an earlier position) would replace it.
+  void _recall(MeshMessage message) {
+    final at = message.createdAt.millisecondsSinceEpoch;
+    if (message.type == MessageType.sos ||
+        message.type == MessageType.sosCancel) {
+      _sosClock.update(message.senderId, (t) => max(t, at), ifAbsent: () => at);
+    }
+    if (message.latitude != null && message.longitude != null) {
+      _positionClock.update(message.senderId, (t) => max(t, at),
+          ifAbsent: () => at);
+    }
   }
 
   NodeStatus _statusAfter(MeshMessage message, MeshNode? previous) {
@@ -523,6 +575,7 @@ class MeshRouter {
   /// Offers [message] to everyone in range now and keeps it for the peers
   /// that appear later.
   Future<void> _deliver(MeshMessage message) async {
+    if (_outdated(message)) return;
     final pending = _Pending(message);
     await _offer(pending);
     if (_running) _announce(_enqueue(pending));
@@ -577,6 +630,8 @@ class MeshRouter {
       existing.delivered.addAll(pending.delivered);
       return existing;
     }
+    if (_outdated(pending.message)) return pending;
+    _queue.removeWhere((p) => _sameBeacon(p.message, pending.message));
     _queue.add(pending);
     if (_queue.length <= _maxQueued) return pending;
     // Over capacity: drop what helps least — already reached, low priority,
@@ -589,6 +644,17 @@ class MeshRouter {
     _queue.removeAt(worst);
     return pending;
   }
+
+  /// A position is news until the next one: of a user's beacons only the
+  /// newest is kept for the phones that appear later.
+  bool _outdated(MeshMessage message) => _queue.any((p) =>
+      _sameBeacon(p.message, message) &&
+      p.message.createdAt.isAfter(message.createdAt));
+
+  static bool _sameBeacon(MeshMessage a, MeshMessage b) =>
+      a.type == MessageType.beacon &&
+      b.type == MessageType.beacon &&
+      a.senderId == b.senderId;
 
   /// Lower ranks are dropped first.
   static int _dropRank(_Pending p) =>
@@ -636,8 +702,19 @@ class MeshRouter {
         final now = _now();
         _queue.removeWhere((p) => p.message.isExpiredAt(now));
         final batch = [..._queue]..sort(_offerOrder);
-        for (final p in batch.take(_offerBudget)) {
+        // The rest take turns, least recently offered first: a phone that
+        // appears after a message was first delivered still gets it.
+        final rest = batch.skip(_offerBudget).toList()
+          ..sort((a, b) => a.offered != b.offered
+              ? a.offered.compareTo(b.offered)
+              : _offerOrder(a, b));
+        _round++;
+        for (final p in [
+          ...batch.take(_offerBudget),
+          ...rest.take(_offerBudget),
+        ]) {
           if (!_running) break;
+          p.offered = _round;
           await _offer(p);
           if (_running) _announce(p);
         }
@@ -704,6 +781,19 @@ class MeshRouter {
       await _store.deleteNodesSeenBefore(cutoff);
     } catch (e) {
       MeshLogger.error('Router', 'Cleanup failed (${e.runtimeType})');
+    }
+  }
+
+  /// Refuses a message that would not fit a frame. What travels is JSON:
+  /// quotes, backslashes and control characters take more room there than
+  /// in the string. Room is kept for what it gains on its way: the seal,
+  /// and the id every relay adds to the route.
+  static void _checkFits(MeshMessage message, DateTime now) {
+    final encoded = utf8.encode(jsonEncode(message.toWire(now))).length;
+    final growth = 64 + message.maxHops * (3 * MeshMessage.maxIdLength + 3);
+    if (encoded + growth > Frame.maxBodyLength) {
+      throw ArgumentError.value(message.payload.length, 'payload',
+          'Too large once encoded: quotes, backslashes and control characters take more room on the wire');
     }
   }
 
