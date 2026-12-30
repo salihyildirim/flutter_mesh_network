@@ -14,8 +14,9 @@ building for Android on every stable Flutter from 3.27 to the newest, and
 for iOS on the oldest, a recent and the newest one, with CocoaPods and with
 Swift Package Manager; the mesh starting on Android 16, 14 and 11 emulators,
 in debug and in release builds, and on iOS simulators; two Android emulators
-exchanging a message and its answer over Android's Bluetooth stack. **Not yet field-tested on physical phones.** The optional
-`nearby` transport has never run on hardware.
+exchanging a message and its answer over Android's Bluetooth stack. **Not
+yet field-tested on physical phones.** The optional `nearby` transport has
+never run on hardware.
 
 ### Breaking
 

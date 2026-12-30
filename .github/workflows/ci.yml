@@ -256,23 +256,50 @@ jobs:
           import json, sys
           d = json.load(sys.stdin)["devices"]
           print(next(x["udid"] for k, v in sorted(d.items(), reverse=True) if "iOS" in k for x in v if x["name"].startswith("iPhone")))')
-          xcrun simctl boot "$UDID"
+          # Boots it and waits until iOS is up: an app started earlier
+          # comes up slowly, and the test below gives it little time.
+          xcrun simctl bootstatus "$UDID" -b
           echo "SIM=$UDID" >> "$GITHUB_ENV"
-      - run: flutter test integration_test/platform_smoke_test.dart -d "$SIM"
+      - run: bash "$GITHUB_WORKSPACE/.github/scripts/sim_test.sh"
+        if: matrix.flutter != '3.27.4'
         working-directory: ${{ runner.temp }}/mesh_fresh_ios_cocoapods
-        continue-on-error: ${{ matrix.flutter == '3.27.4' }}
-        timeout-minutes: 20
-      # (temporary) On Flutter 3.27 the test above never loads. The plugin,
-      # or that Flutter's test runner on this Xcode's simulator? A plain app.
-      - name: Control (temporary)
+      # (temporary) On Flutter 3.27 the app starts and says its VM service is
+      # up, and the test never loads. Where is the tool, where is the app,
+      # and does a plain app without plugins behave the same?
+      - name: Diagnosis (temporary)
         if: matrix.flutter == '3.27.4'
         continue-on-error: true
-        timeout-minutes: 20
+        timeout-minutes: 30
+        working-directory: ${{ runner.temp }}/mesh_fresh_ios_cocoapods
         run: |
+          flutter pub deps --style=compact | grep -E '^- (flutter_blue_plus|sqflite|cryptography|path|integration_test|vm_service|test_api)' || true
+          run_one() {  # <name> <test file>
+            echo "===================== $1"
+            ( flutter test -v "$2" -d "$SIM" > "$RUNNER_TEMP/$1.log" 2>&1; echo "flutter test exit: $?" >> "$RUNNER_TEMP/$1.log" ) &
+            for i in $(seq 1 150); do pgrep -x Runner > /dev/null && break; sleep 4; done
+            for i in $(seq 1 18); do grep -q 'flutter test exit' "$RUNNER_TEMP/$1.log" && break; sleep 5; done
+            echo "== the tool, since the app was installed"
+            awk '/simctl (install|launch)/{f=1} f' "$RUNNER_TEMP/$1.log" | cut -c1-400 | tail -45
+            if ! grep -q 'flutter test exit' "$RUNNER_TEMP/$1.log"; then
+              echo "== the app's threads"
+              sample "$(pgrep -nx Runner)" 2 -file "$RUNNER_TEMP/$1.sample" > /dev/null 2>&1 || true
+              sed -n '1,70p' "$RUNNER_TEMP/$1.sample" | cut -c1-200 || true
+              echo "== what the app logged"
+              xcrun simctl spawn "$SIM" log show --last 5m --style compact --predicate 'process == "Runner" AND eventMessage CONTAINS "flutter"' | tail -15 | cut -c1-300 || true
+              for i in $(seq 1 36); do grep -q 'flutter test exit' "$RUNNER_TEMP/$1.log" && break; sleep 5; done
+              echo "== the tool, three minutes later"
+              tail -12 "$RUNNER_TEMP/$1.log" | cut -c1-400
+            fi
+            pkill -f flutter_tools.snapshot || true
+            pkill -x Runner || true
+            sleep 3
+          }
+          run_one plugin integration_test/platform_smoke_test.dart
+
           cd "$RUNNER_TEMP"
           flutter create --platforms=ios control > /dev/null
           cd control
-          flutter pub add --dev 'integration_test:{"sdk":"flutter"}' > /dev/null
+          flutter pub add 'dev:integration_test:{"sdk":"flutter"}' > /dev/null
           mkdir -p integration_test
           cat > integration_test/plain_test.dart <<'DART'
           import 'package:flutter_test/flutter_test.dart';
@@ -285,15 +312,7 @@ jobs:
             });
           }
           DART
-          status=0
-          flutter test -v integration_test/plain_test.dart -d "$SIM" > control.log 2>&1 || status=$?
-          tail -60 control.log
-          echo "control exit: $status"
-      - name: Simulator log (temporary)
-        if: matrix.flutter == '3.27.4'
-        run: |
-          xcrun simctl spawn "$SIM" log show --last 45m --style compact --predicate 'process == "Runner"' | tail -120 || true
-          ls -la ~/Library/Logs/DiagnosticReports 2>/dev/null | tail -20 || true
+          run_one control integration_test/plain_test.dart
       # As a Swift package: the other way apps take plugins in.
       - run: bash .github/scripts/fresh_app.sh ios swiftpm
       # The checked-in example as it is.
