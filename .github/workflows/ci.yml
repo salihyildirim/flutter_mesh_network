@@ -90,8 +90,8 @@ jobs:
 
   # A new app on every stable Flutter line since the oldest supported one:
   # it installs, compiles the samples, passes the sample tests and builds
-  # for Android without a warning that names the plugin. (3.41 and the
-  # newest are built by the android job.)
+  # for Android without a warning that names the plugin. (The oldest, 3.41
+  # and the newest are built, and run, by the android job.)
   fresh-app:
     name: fresh app (Flutter ${{ matrix.flutter }}${{ matrix.variant && format(', {0}', matrix.variant) || '' }})
     runs-on: ubuntu-latest
@@ -99,7 +99,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        flutter: ['3.27.4', '3.29.3', '3.32.8', '3.35.7', '3.38.10', '3.44.9', '3.47.9']
+        flutter: ['3.29.3', '3.32.8', '3.35.7', '3.38.10', '3.44.9', '3.47.9']
         include:
           # The Android Gradle Plugin compiling the plugin's Kotlin itself:
           # off in a new app today, the only way in a future Flutter.
@@ -140,6 +140,11 @@ jobs:
           - api: 36
             ble: true
             flutter: any
+          # The oldest supported Flutter, with the Gradle, Android Gradle
+          # Plugin and Kotlin versions its apps come with.
+          - api: 34
+            ble: true
+            flutter: '3.27.4'
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-java@v6
@@ -256,63 +261,13 @@ jobs:
           import json, sys
           d = json.load(sys.stdin)["devices"]
           print(next(x["udid"] for k, v in sorted(d.items(), reverse=True) if "iOS" in k for x in v if x["name"].startswith("iPhone")))')
-          # Boots it and waits until iOS is up: an app started earlier
-          # comes up slowly, and the test below gives it little time.
+          # Boots it and waits until iOS is up, which takes minutes on a
+          # new runner: an app started earlier comes up slowly, and the
+          # test below gives it little time.
           xcrun simctl bootstatus "$UDID" -b
           echo "SIM=$UDID" >> "$GITHUB_ENV"
       - run: bash "$GITHUB_WORKSPACE/.github/scripts/sim_test.sh"
-        if: matrix.flutter != '3.27.4'
         working-directory: ${{ runner.temp }}/mesh_fresh_ios_cocoapods
-      # (temporary) On Flutter 3.27 the app starts and says its VM service is
-      # up, and the test never loads. Where is the tool, where is the app,
-      # and does a plain app without plugins behave the same?
-      - name: Diagnosis (temporary)
-        if: matrix.flutter == '3.27.4'
-        continue-on-error: true
-        timeout-minutes: 30
-        working-directory: ${{ runner.temp }}/mesh_fresh_ios_cocoapods
-        run: |
-          flutter pub deps --style=compact | grep -E '^- (flutter_blue_plus|sqflite|cryptography|path|integration_test|vm_service|test_api)' || true
-          run_one() {  # <name> <test file>
-            echo "===================== $1"
-            ( flutter test -v "$2" -d "$SIM" > "$RUNNER_TEMP/$1.log" 2>&1; echo "flutter test exit: $?" >> "$RUNNER_TEMP/$1.log" ) &
-            for i in $(seq 1 150); do pgrep -x Runner > /dev/null && break; sleep 4; done
-            for i in $(seq 1 18); do grep -q 'flutter test exit' "$RUNNER_TEMP/$1.log" && break; sleep 5; done
-            echo "== the tool, since the app was installed"
-            awk '/simctl (install|launch)/{f=1} f' "$RUNNER_TEMP/$1.log" | cut -c1-400 | tail -45
-            if ! grep -q 'flutter test exit' "$RUNNER_TEMP/$1.log"; then
-              echo "== the app's threads"
-              sample "$(pgrep -nx Runner)" 2 -file "$RUNNER_TEMP/$1.sample" > /dev/null 2>&1 || true
-              sed -n '1,70p' "$RUNNER_TEMP/$1.sample" | cut -c1-200 || true
-              echo "== what the app logged"
-              xcrun simctl spawn "$SIM" log show --last 5m --style compact --predicate 'process == "Runner" AND eventMessage CONTAINS "flutter"' | tail -15 | cut -c1-300 || true
-              for i in $(seq 1 36); do grep -q 'flutter test exit' "$RUNNER_TEMP/$1.log" && break; sleep 5; done
-              echo "== the tool, three minutes later"
-              tail -12 "$RUNNER_TEMP/$1.log" | cut -c1-400
-            fi
-            pkill -f flutter_tools.snapshot || true
-            pkill -x Runner || true
-            sleep 3
-          }
-          run_one plugin integration_test/platform_smoke_test.dart
-
-          cd "$RUNNER_TEMP"
-          flutter create --platforms=ios control > /dev/null
-          cd control
-          flutter pub add 'dev:integration_test:{"sdk":"flutter"}' > /dev/null
-          mkdir -p integration_test
-          cat > integration_test/plain_test.dart <<'DART'
-          import 'package:flutter_test/flutter_test.dart';
-          import 'package:integration_test/integration_test.dart';
-
-          void main() {
-            IntegrationTestWidgetsFlutterBinding.ensureInitialized();
-            testWidgets('plain', (t) async {
-              expect(1 + 1, 2);
-            });
-          }
-          DART
-          run_one control integration_test/plain_test.dart
       # As a Swift package: the other way apps take plugins in.
       - run: bash .github/scripts/fresh_app.sh ios swiftpm
       # The checked-in example as it is.
