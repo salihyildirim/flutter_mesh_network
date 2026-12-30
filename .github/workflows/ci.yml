@@ -12,9 +12,15 @@
 name: ci
 
 on:
+  # Branches only: a tag is put on a commit that has already run.
   push:
+    branches: ['**']
   pull_request:
   workflow_dispatch:
+  # Every Monday as well: a new Flutter, Android Gradle Plugin or Xcode can
+  # break a package that did not change, and "any" below picks them up.
+  schedule:
+    - cron: '23 3 * * 1'
 
 concurrency:
   group: ci-${{ github.ref }}
