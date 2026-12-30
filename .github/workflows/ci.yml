@@ -262,12 +262,12 @@ jobs:
           d = json.load(sys.stdin)["devices"]
           print(next(x["udid"] for k, v in sorted(d.items(), reverse=True) if "iOS" in k for x in v if x["name"].startswith("iPhone")))')
           # Boots it and waits until iOS is up, which takes minutes on a
-          # new runner: an app started earlier comes up slowly, and the
-          # test below gives it little time.
+          # new runner.
           xcrun simctl bootstatus "$UDID" -b
           echo "SIM=$UDID" >> "$GITHUB_ENV"
-      - run: bash "$GITHUB_WORKSPACE/.github/scripts/sim_test.sh"
+      - run: bash "$GITHUB_WORKSPACE/.github/scripts/sim_smoke.sh"
         working-directory: ${{ runner.temp }}/mesh_fresh_ios_cocoapods
+        timeout-minutes: 20
       # As a Swift package: the other way apps take plugins in.
       - run: bash .github/scripts/fresh_app.sh ios swiftpm
       # The checked-in example as it is.

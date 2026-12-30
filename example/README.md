@@ -37,15 +37,15 @@ The demo key in `lib/main.dart` is public: a real app generates its own
 `integration_test/platform_smoke_test.dart` starts the mesh on whatever the
 device is (an emulator or a simulator will do), keeps a message and stops,
 and checks that a transport the app is not set up for is refused by name.
-CI runs it on Android 16, 14 and 11 emulators and on iOS simulators.
+CI runs it on Android 16, 14 and 11 emulators.
 
 ```console
 flutter test integration_test/platform_smoke_test.dart -d DEVICE
 ```
 
-`integration_test/release_smoke.dart` is its counterpart for a release
-build, where no test framework can attach: an app that starts the mesh and
-reports in one line of the device log.
+`integration_test/smoke_app.dart` is the same as an app that reports in one
+line of the device log, for where no test framework can attach reliably. CI
+runs it in release builds on the Android emulators and on iOS simulators.
 
 ## Two Android emulators
 

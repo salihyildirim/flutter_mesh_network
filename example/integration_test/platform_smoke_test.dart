@@ -1,7 +1,8 @@
 // One device, nobody in range: the plugin registers, this example's platform
 // setup is found complete, and the mesh starts, keeps a message and stops —
 // on a real Android or iOS runtime instead of the stand-ins of the unit
-// tests. CI runs it on Android emulators and an iOS simulator.
+// tests. CI runs it on Android emulators (and smoke_app.dart, the same as an
+// app, in release builds and on iOS simulators).
 //
 //   flutter test integration_test/platform_smoke_test.dart -d DEVICE
 //
