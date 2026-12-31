@@ -71,7 +71,8 @@ enum TransportStrategy {
   /// Every configured transport, faster retries.
   maxPerformance,
 
-  /// Every configured transport, fastest retries, no power limits.
+  /// Every configured transport, fastest retries. Below 15 % battery
+  /// retries slow down as with every other strategy.
   emergency,
 }
 

@@ -276,6 +276,7 @@ class BleTransport implements MeshTransport {
       return false;
     }
     _userId = userId;
+    _listener = this;
     _channel.setMethodCallHandler(_onNative);
 
     // Advertising and the GATT server die with the adapter and never come
@@ -297,23 +298,30 @@ class BleTransport implements MeshTransport {
   /// without a usage description in Info.plist, and the first
   /// flutter_blue_plus call does use it — so the native side is asked before
   /// any of them. Asked once: the answer cannot change while the app runs.
-  static Future<String?> setupProblem() =>
-      _setupProblem ??= _findSetupProblem();
-
-  static Future<String?>? _setupProblem;
-
-  static Future<String?> _findSetupProblem() async {
-    try {
-      return await _channel.invokeMethod<String>('setupProblem');
-    } catch (_) {
-      // No native side to ask (tests, desktop): nothing known to be wrong.
-      return null;
+  static Future<String?> setupProblem() async {
+    // The answer is kept, not the future: one that completed in another
+    // zone (a test that has ended) never reaches who awaits it later.
+    if (!_setupChecked) {
+      try {
+        _setupProblem = await _channel.invokeMethod<String>('setupProblem');
+      } catch (_) {
+        // No native side to ask (tests, desktop): nothing known to be wrong.
+        _setupProblem = null;
+      }
+      _setupChecked = true;
     }
+    return _setupProblem;
   }
+
+  static String? _setupProblem;
+  static var _setupChecked = false;
+
+  /// The transport the native side reports to: the one started last.
+  static BleTransport? _listener;
 
   /// Forgets the cached [setupProblem] answer.
   @visibleForTesting
-  static void resetSetupCheck() => _setupProblem = null;
+  static void resetSetupCheck() => _setupChecked = false;
 
   /// See `MeshNetwork.requestPermissions`.
   static Future<bool> requestPermissions({bool nearby = false}) async {
@@ -342,20 +350,17 @@ class BleTransport implements MeshTransport {
     // back-off — routine traffic may have earned it at the edge of range, and
     // the phone may be reachable again; those peers are tried last.
     final critical = message.priority == MessagePriority.critical;
-    final late = <String>{};
+    // Of a phone's addresses: an open link first, then one not in back-off.
+    int rank(String address) =>
+        (_links.containsKey(address) ? 2 : 0) +
+        (_backedOff(address, now) ? 0 : 1);
     void offer(String address, String? token) {
       if (token != null && route.contains(token)) return;
       final key = token ?? '?$address';
       if (delivered.contains(key)) return;
-      if (_backedOff(address, now)) {
-        if (!critical) return;
-        late.add(key);
-      }
+      if (!critical && _backedOff(address, now)) return;
       final had = byKey[key];
-      if (had == null ||
-          (!_links.containsKey(had) && _links.containsKey(address))) {
-        byKey[key] = address;
-      }
+      if (had == null || rank(address) > rank(had)) byKey[key] = address;
     }
 
     for (final e in _links.entries) {
@@ -372,10 +377,10 @@ class BleTransport implements MeshTransport {
         offer(e.key, e.value.token);
       }
     }
+    int late(String address) => _backedOff(address, now) ? 1 : 0;
     final targets = byKey.entries.toList()
       ..shuffle(_random) // relays reach different peers first
-      ..sort((a, b) =>
-          (late.contains(a.key) ? 1 : 0) - (late.contains(b.key) ? 1 : 0));
+      ..sort((a, b) => late(a.value) - late(b.value));
     if (targets.isEmpty) return const {};
 
     final frame = _codec.encode(message, now: now);
@@ -510,31 +515,39 @@ class BleTransport implements MeshTransport {
     _peers.clear();
     _resultAt.clear();
     _backoff.clear();
-    _readers.clear();
-    _inbound.clear();
     _holding.clear();
     _reportActivity();
+    // The peripheral before the links, which take seconds to close: while
+    // it serves, a peer's write is acknowledged and a central can connect.
+    try {
+      await _channel.invokeMethod<void>('stop');
+    } catch (_) {}
+    _readers.clear();
+    _inbound.clear();
     if (_scanHolds == 0) {
       try {
         await _stopScan();
       } catch (_) {}
     }
     await _closeAllLinks();
-    try {
-      await _channel.invokeMethod<void>('stop');
-    } catch (_) {}
     MeshLogger.ble('BLE stopped');
   }
 
   @override
   Future<void> dispose() async {
     await stop();
-    _channel.setMethodCallHandler(null);
-    await _messages.close();
-    await _sightings.close();
-    await _devices.close();
-    await _activity.close();
-    await _statusChanges.close();
+    // Not a successor's handler: one may have started meanwhile.
+    if (identical(_listener, this)) {
+      _listener = null;
+      _channel.setMethodCallHandler(null);
+    }
+    // Not awaited: the app listens to some of these, and a paused listener
+    // would keep a close from completing.
+    unawaited(_messages.close());
+    unawaited(_sightings.close());
+    unawaited(_devices.close());
+    unawaited(_activity.close());
+    unawaited(_statusChanges.close());
   }
 
   // ---------------------------------------------------------------------------
@@ -1261,7 +1274,7 @@ class BleTransport implements MeshTransport {
       case 'onBleConnected':
         // Android: a central connected to our GATT server. Our own outgoing
         // links are reported here too; they are not incoming ones.
-        if (args is! Map) return;
+        if (args is! Map || !_wantPeripheral) return;
         final id = args['deviceId'];
         if (id is! String ||
             _links.containsKey(id) ||
@@ -1280,7 +1293,8 @@ class BleTransport implements MeshTransport {
           _inbound.remove(id);
         }
       case 'onPeripheralState':
-        if (args is! Map) return;
+        // A report that was on its way when the transport stopped.
+        if (args is! Map || !_wantPeripheral) return;
         _advertising = args['advertising'] == true;
         _serving = args['serving'] == true;
         final error = args['error'];

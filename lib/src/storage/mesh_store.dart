@@ -48,7 +48,8 @@ class MemoryMeshStore implements MeshStore {
   /// An empty store that keeps at most [maxMessages] messages.
   MemoryMeshStore({this.maxMessages = 2000});
 
-  /// Oldest messages are dropped beyond this many.
+  /// Beyond this many the least urgent message goes, of those the one that
+  /// expires soonest: position beacons before a text, an alarm last.
   final int maxMessages;
 
   final _messages = <String, MeshMessage>{};
@@ -58,7 +59,16 @@ class MemoryMeshStore implements MeshStore {
   Future<bool> insertMessage(MeshMessage message) async {
     if (_messages.containsKey(message.id)) return false;
     _messages[message.id] = message;
-    if (_messages.length > maxMessages) _messages.remove(_messages.keys.first);
+    if (_messages.length > maxMessages) {
+      var least = _messages.values.first;
+      for (final m in _messages.values) {
+        final p = m.priority.index.compareTo(least.priority.index);
+        if (p < 0 || (p == 0 && m.expiresAt.isBefore(least.expiresAt))) {
+          least = m;
+        }
+      }
+      _messages.remove(least.id);
+    }
     return true;
   }
 

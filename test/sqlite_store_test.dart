@@ -273,7 +273,8 @@ void main() {
     expect(sos.priority, MessagePriority.critical);
     expect([sos.latitude, sos.longitude], [41.0, 29.0]);
     expect(sos.visitedNodes, ['AA:BB:CC:DD:EE:FF']);
-    expect(await ids(upgraded.getLiveMessages(now)), ['sos', 'location']);
+    expect(await ids(upgraded.getLiveMessages(now)), isEmpty,
+        reason: 'history, not traffic: an SOS of 0.1.x is not raised again');
 
     expect(await upgraded.getAllNodes(), isEmpty,
         reason: '0.1.x keyed nodes by Bluetooth address: they start clean');

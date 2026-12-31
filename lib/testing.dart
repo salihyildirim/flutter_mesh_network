@@ -47,6 +47,10 @@ class MeshSimulator {
 
   /// Brings [a] and [b] into radio range of each other. They discover each
   /// other at once if both are running, and otherwise when they start.
+  ///
+  /// A real radio keeps reporting the phones in range; the simulator reports
+  /// each once. A device with more than 40 messages waiting hands over 40
+  /// now and the rest in its next retry rounds (30 s apart by default).
   void connect(MeshNetwork a, MeshNetwork b) {
     final ra = _radioOf(a), rb = _radioOf(b);
     if (identical(ra, rb)) {
@@ -111,17 +115,22 @@ class _SimulatedRadio implements MeshTransport {
     }
   }
 
-  /// Discovers [other], if both radios are up.
+  /// Discovers [other], if both radios are up and of one network.
   void sight(_SimulatedRadio other) {
     final id = other._userId;
-    if (!isActive || !other.isActive || id == null || _sightings.isClosed) {
+    if (!isActive ||
+        !other.isActive ||
+        id == null ||
+        !_sameNetwork(other) ||
+        _sightings.isClosed) {
       return;
     }
     _sightings.add(PeerSighting(transport: TransportType.ble, userId: id));
   }
 
-  /// Real radios do not write to another network's devices: they tell them
-  /// apart by the network key before any message is exchanged.
+  /// Real radios neither count nor write to another network's devices:
+  /// they tell them apart by the network key before any message is
+  /// exchanged.
   bool _sameNetwork(_SimulatedRadio other) =>
       listEquals(_config.networkKey, other._config.networkKey);
 

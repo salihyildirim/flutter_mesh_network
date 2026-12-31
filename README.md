@@ -300,11 +300,16 @@ void main() {
 false)` switches Bluetooth off. The simulator does not model range, loss,
 speed or background limits: those need real devices.
 
+Give your own classes and widgets their `MeshNetwork` through the
+constructor and pass `sim.device()` in their tests, widget tests included:
+`MeshNetwork()` itself needs the platform's Bluetooth.
+
 ## How it works
 
 1. Every phone advertises the mesh service with a 2-byte network tag and a
-   4-byte peer token, both derived from the network key. No name or id is
-   ever advertised, and the phone's Bluetooth name is not touched.
+   4-byte peer token, both derived from the network key. Over Bluetooth
+   no name or id is advertised, and the phone's Bluetooth name is not
+   touched.
 2. A message is written to every phone in range over a GATT link.
 3. Each receiver drops copies it has seen, reports the message if it is for
    everyone or for this user, and passes it on to its own neighbours.
@@ -343,23 +348,30 @@ network need the same key and UUIDs.
 | `maxPerformance` | 15 s                           |                                |
 | `emergency`      | 10 s                           | set by `sendSos`               |
 
-Below 15 % battery (`setBatteryLevel`) non-critical traffic retries every
-120 s.
+Below 15 % battery (`setBatteryLevel`) waiting messages are retried every
+120 s whatever the strategy, an SOS included. A phone that comes into range
+is still offered them at once.
 
 ## Security
 
 With a `networkKey`:
 
 - Every message is encrypted and authenticated (AES-256-GCM). Outsiders can
-  neither read nor forge or alter messages, and phones of other networks
-  are not even written to.
-- Replays are bounded: a captured message is rejected once it is older than
-  its lifetime plus `maxClockSkew`.
+  neither read nor forge or alter messages, and over Bluetooth phones of
+  other networks are not even written to.
+- Replays are bounded, not excluded. A phone that has not seen a captured
+  message takes it until the message is older than the longest lifetime of
+  the network (`sosTtl`, 24 hours by default) plus `maxClockSkew`, even if
+  it was a command meant to live ten minutes. `MeshMessage.createdAt` is
+  sealed with the message: compare it with the clock where a late command
+  must not be acted on.
 - **Everyone who has the key is a full member** and can send anything,
   including messages in another user's name. If your app needs "only X may
   do Y", sign the payload with a per-user key (for example Ed25519).
-- Advertisements cannot be authenticated: a copied token can fake presence,
-  never content.
+- Advertisements cannot be authenticated. A device that copies a member's
+  token can fake that member's presence and take messages in its place
+  (the sender then counts them as accepted); it can neither read nor forge
+  them.
 
 Without a key, traffic is plain JSON that any Bluetooth device in range can
 read and forge. Use a key for anything beyond a demo.
@@ -370,6 +382,14 @@ read and forge. Use a key for anything beyond a demo.
   exchange messages. A node's SOS state and position follow the sender's
   clock: after that clock is set back, the others keep what it sent before
   until it has passed that time again.
+- **A phone that lost what it had.** After a reinstall, on a replacement
+  phone under the same `userId`, or after a restart with `persistData:
+  false`, the phones that already handed this user a message do not hand
+  it over again; it comes from a phone that has not, or not at all. Keep
+  `persistData` on where a restart must not lose a live SOS.
+- **Backlog.** A phone carries at most 500 live messages at a time; beyond
+  that the least urgent go first. After a restart it takes up the 200 most
+  urgent again.
 - **History.** `getMessages()` is what the mesh still needs, not an archive:
   a message is dropped about a day after it was created
   (`MeshConfig.maxAge`). Keep your own copy of what the app must not lose.
@@ -404,6 +424,16 @@ run on hardware, and it needs more setup: on Android declare
 call `requestPermissions(nearby: true)`. `serviceName` is then 1–15
 lowercase letters, digits or hyphens (with a letter, no hyphen at either
 end, no two in a row).
+
+What Bluetooth guarantees does not hold here yet:
+
+- Discovery shows the `userId` in the clear.
+- Networks are told apart by `serviceName` only. Phones of another network
+  under the same name are written to (they cannot read sealed messages)
+  and count as neighbours and as "accepted by". Give every network its own
+  `serviceName`.
+- If the radio is not available when `start()` runs, it stays off until
+  the next `start()`.
 
 ## Troubleshooting
 
@@ -473,7 +503,8 @@ to 0.1.x phones. Update every device. In code:
 - Create one `MeshNetwork` and keep it; a second one throws.
 - `onMessage` reports your own messages too: filter on `senderId`.
 - Call `MeshNetwork.requestPermissions()` instead of a permission package.
-- Stored messages are kept; stored nodes are rebuilt.
+- Stored messages are kept as history and not sent again; stored nodes are
+  rebuilt.
 
 The CHANGELOG has the full list.
 

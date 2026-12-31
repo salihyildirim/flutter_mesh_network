@@ -79,8 +79,9 @@ class MeshConfig {
   /// the device: outsiders can neither read the traffic (names, positions,
   /// payloads) nor inject or alter messages. Devices with a different key
   /// — or none — are ignored, and they cannot read this network. The key
-  /// also derives the network tag and peer tokens in advertisements, so
-  /// other networks are not even written to.
+  /// also derives the network tag and peer tokens in Bluetooth
+  /// advertisements, so over Bluetooth other networks are not even written
+  /// to.
   ///
   /// Without a key, traffic is plain JSON that any nearby BLE device can
   /// read and forge. A key of any other length throws when the network is
@@ -91,7 +92,8 @@ class MeshConfig {
   ///
   /// A message created more than [maxTtl] + [maxClockSkew] ago — or more
   /// than [maxClockSkew] in the future — by the receiver's clock is
-  /// rejected, which bounds how long a captured frame can be replayed.
+  /// rejected, which bounds how long a captured frame can be replayed:
+  /// that long whatever the message's own lifetime was.
   /// Devices whose clocks differ by more than this cannot exchange
   /// messages; one hour tolerates hand-set clocks after a disaster.
   final Duration maxClockSkew;
@@ -131,7 +133,8 @@ class MeshConfig {
   ///
   /// Turn off when the app keeps its own records or must not leave
   /// plaintext copies of names, positions and payloads on disk; everything
-  /// then lives in memory only.
+  /// then lives in memory only. After a restart the phones around do not
+  /// hand over again what they already gave this user.
   final bool persistData;
 
   /// SQLite database file name.
@@ -178,9 +181,13 @@ class MeshConfig {
         assert(maxPayloadBytes > 0 && maxPayloadBytes <= 48 * 1024,
             'maxPayloadBytes must be within 1 B – 48 KiB');
 
-  /// The longest time-to-live any message may carry; incoming messages
-  /// asking for more are clamped.
-  Duration get maxTtl => sosTtl > messageTtl ? sosTtl : messageTtl;
+  /// The longest time-to-live any message may carry — the longest of
+  /// [messageTtl], [sosTtl] and [commandTtl]; incoming messages asking for
+  /// more are clamped.
+  Duration get maxTtl {
+    final longest = sosTtl > messageTtl ? sosTtl : messageTtl;
+    return commandTtl > longest ? commandTtl : longest;
+  }
 
   /// How long a message id is remembered and a stored message kept: the
   /// longest a frame could be accepted after it was created.

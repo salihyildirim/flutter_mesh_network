@@ -41,6 +41,10 @@ class PeerSighting {
 /// listens to [messages] and [sightings]. Encoding, framing and sealing are
 /// done with the shared `MeshCodec`, so every transport speaks the same
 /// wire format.
+///
+/// The mesh listens to the streams before it calls [start], takes what
+/// they emit until [stop] has returned, and may call [setUrgentDiscovery]
+/// while the transport is stopped.
 abstract class MeshTransport {
   /// Which transport layer this implementation represents. For a custom
   /// transport it is a power class: [TransportType.ble] always carries

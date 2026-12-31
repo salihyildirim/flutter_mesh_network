@@ -1,35 +1,103 @@
 ## 0.2.1
 
-Fixes from a line-by-line review of 0.2.0, each with a test that fails
-without it. No API or wire change: 0.2.1 phones talk to 0.2.0 phones.
+Fixes from two reviews of 0.2.0, one of them independent, each with a test
+that fails without it. No wire change and no change to a method signature:
+0.2.1 phones talk to 0.2.0 phones.
 
-### Fixed
+### Fixed: delivery
 
 - A phone that came into range later got only 20 of the messages still
   alive, however long it stayed. Every live message is offered now: the
   most urgent first, the rest in turns.
+- An SOS that one phone had already taken was offered to a newcomer after
+  every waiting routine message, and was the first to go from a full
+  queue. Urgency decides both now.
 - A phone that came into range later showed a teammate's oldest position
   still on the air instead of the newest. An older position no longer
   replaces a newer one.
 - After the app was restarted, an older message that arrived late could
   undo a newer one: a cancellation from before the current SOS cleared it,
   an earlier position replaced the newest. What was received before the
-  restart counts again.
-- `getMessages()` also returned the directed messages a phone had only
-  relayed for others. It returns what this user sent and received.
+  restart and is still alive counts again, also against what arrives while
+  `start()` is still reading the store.
+- An alarm for a phone known under two Bluetooth addresses could go to the
+  one that no longer answered while the other was in range.
+- Calling `setBatteryLevel()` or `setStrategy()` more often than the retry
+  interval kept waiting messages from being retried at all.
+- After the phone's clock was set back, phones coming into range were not
+  offered the waiting messages until the clock had caught up.
+- A message that expired while a retry round was under way was still sent
+  and reported as accepted.
+- A message that a phone had received and could pass on to nobody kept
+  that phone in its power-hungry urgent discovery until the message
+  expired, and counted in `pendingCount`. Both look at this user's own
+  messages now.
+- With a store that forgets (a custom `MeshStore`, or the in-memory one
+  once it is full) a live SOS could be reported and relayed a second time
+  after some 8000 newer messages.
+- A `commandTtl` longer than `sosTtl` and `messageTtl` did not work:
+  receivers cut such commands short or refused them. `MeshConfig.maxTtl`
+  is the longest of the three now.
 - A payload within `maxPayloadBytes` that no longer fits a frame once
   encoded (mostly quotes, backslashes or control characters) was accepted
   and never delivered. Sending it throws `ArgumentError`.
+
+### Fixed: start, stop and dispose
+
+- What a peer wrote to a phone while `stop()` or `dispose()` ran was
+  acknowledged and then dropped, and a message being stored at that moment
+  was never reported. The radios stop first now and the router last.
+- `stop()` left the phone connectable for the seconds it took to close its
+  links; a phone that connected then showed up as a neighbour after the
+  next `start()`.
+- A `MeshNetwork` created and started while the previous one was still
+  being disposed could end up deaf: the old one took the radio down under
+  it. `start()` waits for it, ten seconds at most.
+- `dispose()` did not complete while a listener of one of the streams was
+  paused.
+- `sendSos()` before `start()` threw but left the emergency strategy on,
+  and `cancelSos()` switched off an emergency strategy the app had chosen
+  itself.
+
+### Fixed: storage
+
+- `getMessages()` also returned the directed messages a phone had only
+  relayed for others. It returns what this user sent and received.
 - Old messages were removed from the database only after 30 minutes of
   running, so an app used in short sessions kept them for ever. They are
   removed at `start()` as well.
+- After an upgrade from 0.1.x the messages 0.1.x had stored went out again
+  as live traffic, an SOS cancelled long ago included. They are kept as
+  history only.
+- The in-memory store (`persistData: false`) dropped its oldest message
+  when full, even an SOS. It drops the least urgent one.
 - A `MeshConfig` with a zero or negative lifetime or interval was accepted
   in release builds and delivered nothing. Creating the network throws
   `ArgumentError`.
 - In release builds every error line of the log ended in ": null".
 
+### Fixed: tests, example and documentation
+
+- In a widget test `stop()` and `dispose()` never completed on the test's
+  fake clock, also for a simulated device: the test ended with "A Timer is
+  still pending".
+- In a file of widget tests only the first test could start a
+  `MeshNetwork`: the answer of the setup check was kept as a future of
+  that test's zone.
+- `MeshSimulator`: a device that started while already in range was not
+  discovered, and devices with different network keys counted each other
+  as neighbours.
+- The example app could neither send nor show a notice: its screen sat
+  above `MaterialApp`.
+- The alarm recipe of the bundled AI skill lost a confirmation that
+  arrived before `sendCommand` had returned.
+- The README promised more than the code does about replays, retries on a
+  low battery and the experimental `nearby` transport. It says what
+  happens (see "Security", "Configuration" and "Limits").
+
 ### Changed
 
+- `pendingCount` counts this user's own messages only (see above).
 - Of a user's position beacons (`broadcastLocation`) only the newest is
   kept for the phones that appear later: less radio time, and the position
   they get is the current one. `isAccepted` is `false` for a beacon that a
@@ -37,11 +105,21 @@ without it. No API or wire change: 0.2.1 phones talk to 0.2.0 phones.
 - With logging on, the log says why a readable message was refused ("Too
   old", "Created in the future", "Payload too large"): the signs of clocks
   that are apart or of different limits.
+- For a custom `MeshTransport`: the mesh listens to `messages` and
+  `sightings` before it calls `start()`, and takes what they emit until
+  `stop()` has returned.
 - `MeshMessage.canForward` and `MeshStore.messageExists` are deprecated.
   The mesh never used them; they go in 0.3.0.
 
 ### Known limits
 
+- A captured message is taken by a phone that has not seen it until it is
+  older than the longest lifetime in use plus `maxClockSkew` (25 hours by
+  default), whatever its own lifetime was. Compare `MeshMessage.createdAt`
+  where a late command must not be acted on.
+- A phone that lost what it had received (reinstall, replacement phone
+  under the same `userId`, restart with `persistData: false`) is not
+  offered it again by the phones that already handed it over.
 - Stored messages are dated in the phone's local time: after a time-zone
   change between two runs of the app they are read back shifted by the
   difference (see "Limits" in the README).
@@ -49,8 +127,10 @@ without it. No API or wire change: 0.2.1 phones talk to 0.2.0 phones.
 
 ### Tests
 
-- 150+ unit tests. The SQLite store now runs on a real SQLite in the test
-  suite, including a database written by 0.1.3.
+- 190+ unit tests; every fix was reverted on its own to see a test fail.
+  The SQLite store now runs on a real SQLite in the test suite, including
+  a database written by 0.1.3, and the example app is driven through
+  start, send and stop.
 
 ## 0.2.0
 
@@ -109,9 +189,10 @@ never run on hardware.
 ### Added
 
 - **Encryption.** `MeshConfig.networkKey` (32 bytes) seals every message
-  with AES-256-GCM; phones of other networks are ignored and not written
-  to. Advertisements carry a network tag and a keyed token, never a name or
-  an id, and the phone's Bluetooth name is left alone.
+  with AES-256-GCM; phones of other networks are ignored and, over
+  Bluetooth, not written to. Bluetooth advertisements carry a network tag
+  and a keyed token, never a name or an id, and the phone's Bluetooth name
+  is left alone.
 - **Android and iOS interoperate**, including an iPhone whose app is in the
   background (it keeps links open; Android answers over them).
 - **Store and forward.** A message is kept until it expires and offered to

@@ -55,7 +55,8 @@ description: >-
 * Only the recipient can confirm arrival. For anything that must be
   confirmed, have the recipient answer with `sendCommand(..., targetId:
   m.senderId)` carrying the original `id`.
-* `pendingCount` is the number of messages still waiting for a first phone.
+* `pendingCount` is the number of this user's own messages still waiting
+  for a first phone.
 * `isAccepted` forgets after a restart. Store "sent" in your own model.
 
 ### People nearby
@@ -157,7 +158,9 @@ class Alarm {
       jsonEncode({'type': 'alarm'}),
       priority: MessagePriority.critical,
     );
-    confirmedBy[m.id] = {};
+    // sendCommand completes after the first round over the radio: a
+    // confirmation can be here already.
+    confirmedBy.putIfAbsent(m.id, () => {});
     return m.id;
   }
 
@@ -175,7 +178,7 @@ class Alarm {
       onAlarm(m.senderId);
       mesh.sendCommand(jsonEncode({'type': 'ack', 'of': m.id}), targetId: m.senderId);
     } else if (body['type'] == 'ack' && of is String) {
-      confirmedBy[of]?.add(m.senderId);
+      confirmedBy.putIfAbsent(of, () => {}).add(m.senderId);
     }
   }
 }

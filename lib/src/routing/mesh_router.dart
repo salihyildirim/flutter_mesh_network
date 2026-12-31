@@ -69,7 +69,7 @@ class MeshRouter {
   final TransportSelector _selector;
   final DateTime Function() _now;
 
-  /// Messages kept for gossip; beyond this the least useful go.
+  /// Messages kept for gossip; beyond this the least urgent go.
   static const _maxQueued = 500;
 
   /// Messages a retry round offers first, by urgency, so a newcomer is not
@@ -119,6 +119,7 @@ class MeshRouter {
   final _nodeStream = StreamController<MeshNode>.broadcast();
   final _subscriptions = <StreamSubscription<Object?>>[];
   Timer? _retryTimer;
+  Duration? _retryEvery;
   Timer? _cleanupTimer;
   Timer? _flushTimer;
   DateTime? _lastFlush;
@@ -154,8 +155,16 @@ class MeshRouter {
     return _neighbours.values.where((t) => t.isAfter(cutoff)).length;
   }
 
-  /// Messages no identified peer has accepted yet.
-  int get pendingCount => _queue.where((p) => !p.reached).length;
+  /// This user's own live messages no identified peer has accepted yet.
+  int get pendingCount {
+    final now = _now();
+    return _queue.where((p) => _waits(p) && !p.message.isExpiredAt(now)).length;
+  }
+
+  /// Whether [p] is this user's own message, still waiting for its first
+  /// identified peer. A copy carried for somebody else is not waiting: the
+  /// phone it came from has it.
+  bool _waits(_Pending p) => !p.reached && p.message.senderId == _userId;
 
   /// The active transport strategy.
   TransportStrategy get strategy => _strategy;
@@ -172,11 +181,6 @@ class MeshRouter {
     _userId = userId;
     _userName = userName;
     _running = true;
-    for (final t in _transports) {
-      _subscriptions
-        ..add(t.messages.listen(_onReceived))
-        ..add(t.sightings.listen(_onSighting));
-    }
     // Before anything is read back: a phone that never runs for long would
     // otherwise never drop what it stored.
     await _cleanup();
@@ -201,6 +205,12 @@ class MeshRouter {
     } catch (e) {
       MeshLogger.error('Router', 'Could not restore state (${e.runtimeType})');
     }
+    // Only now: what arrives is judged against what was restored.
+    for (final t in _transports) {
+      _subscriptions
+        ..add(t.messages.listen(_onReceived))
+        ..add(t.sightings.listen(_onSighting));
+    }
     _armRetryTimer();
     _cleanupTimer =
         Timer.periodic(const Duration(minutes: 30), (_) => _cleanup());
@@ -214,10 +224,13 @@ class MeshRouter {
     if (!_running) return;
     _running = false;
     for (final s in _subscriptions) {
-      await s.cancel();
+      // Not awaited: a cancel takes effect at once, and its future belongs
+      // to the root zone — on the fake clock of a test it never completes.
+      unawaited(s.cancel());
     }
     _subscriptions.clear();
     _retryTimer?.cancel();
+    _retryTimer = null;
     _cleanupTimer?.cancel();
     _flushTimer?.cancel();
     _flushTimer = null;
@@ -231,9 +244,11 @@ class MeshRouter {
     if (_disposed) return;
     await stop();
     _disposed = true;
-    await _messageStream.close();
-    await _acceptedStream.close();
-    await _nodeStream.close();
+    // Not awaited: a close completes only when every listener has taken the
+    // done event, and a paused one never does.
+    unawaited(_messageStream.close());
+    unawaited(_acceptedStream.close());
+    unawaited(_nodeStream.close());
   }
 
   // ---------------------------------------------------------------------------
@@ -254,11 +269,13 @@ class MeshRouter {
   }
 
   void _armRetryTimer() {
+    final every = _selector.retryInterval(_strategy, _batteryLevel);
+    // An app may report the battery every few seconds: a timer started anew
+    // each time would never fire.
+    if (_retryTimer != null && every == _retryEvery) return;
+    _retryEvery = every;
     _retryTimer?.cancel();
-    _retryTimer = Timer.periodic(
-      _selector.retryInterval(_strategy, _batteryLevel),
-      (_) => _retryPending(),
-    );
+    _retryTimer = Timer.periodic(every, (_) => _retryPending());
   }
 
   // ---------------------------------------------------------------------------
@@ -316,7 +333,8 @@ class MeshRouter {
 
   /// Switches to the emergency strategy and floods an SOS.
   Future<MeshMessage> sendSos(double? latitude, double? longitude) {
-    if (_strategy != TransportStrategy.emergency) {
+    // Only when the SOS can go out: a refused one leaves nothing behind.
+    if (_running && _strategy != TransportStrategy.emergency) {
       _preEmergencyStrategy = _strategy;
       setStrategy(TransportStrategy.emergency);
     }
@@ -341,9 +359,12 @@ class MeshRouter {
       latitude: latitude,
       longitude: longitude,
     );
-    if (_strategy == TransportStrategy.emergency) {
-      setStrategy(_preEmergencyStrategy ?? _config.strategy);
-      _preEmergencyStrategy = null;
+    // Only what sendSos replaced: an emergency strategy the app chose
+    // itself stays.
+    final before = _preEmergencyStrategy;
+    _preEmergencyStrategy = null;
+    if (before != null && _strategy == TransportStrategy.emergency) {
+      setStrategy(before);
     }
     return message;
   }
@@ -374,20 +395,24 @@ class MeshRouter {
     if (!_running || userId == null) return;
     final now = _now();
     // Remembered until no copy could be accepted anyway, so a captured
-    // frame cannot be replayed into a node that merely forgot it.
+    // frame cannot be replayed into a node that merely forgot it. What is
+    // still carried is known whatever the memory of ids has dropped.
     if (!_seen.add(message.id, message.createdAt.add(_config.maxAge),
-        now: now)) {
+            now: now) ||
+        _queue.any((p) => p.message.id == message.id)) {
       return;
     }
     if (message.isExpiredAt(now)) return;
     if (message.senderId == userId || message.hasVisited(userId)) return;
 
     if (!await _persist(message)) return; // seen before a restart
-    if (!_running) return;
+    if (_disposed) return;
 
     final sighted = _learnRoute(message);
     _updateSender(message, now);
     _markSighted(sighted);
+    // Also when the mesh stopped while it was being stored: the sender was
+    // told this phone has it. It is passed on after the next start.
     if (message.isBroadcast || message.targetId == userId) _emit(message);
 
     // Delivered whatever the hop count; relayed only within this node's limit.
@@ -634,11 +659,9 @@ class MeshRouter {
     _queue.removeWhere((p) => _sameBeacon(p.message, pending.message));
     _queue.add(pending);
     if (_queue.length <= _maxQueued) return pending;
-    // Over capacity: drop what helps least — already reached, low priority,
-    // expiring soonest.
     var worst = 0;
     for (var i = 1; i < _queue.length; i++) {
-      if (_dropRank(_queue[i]) < _dropRank(_queue[worst])) worst = i;
+      if (_dropOrder(_queue[i], _queue[worst]) < 0) worst = i;
     }
     MeshLogger.mesh('Queue full: dropping ${_queue[worst].message.type.name}');
     _queue.removeAt(worst);
@@ -656,11 +679,15 @@ class MeshRouter {
       b.type == MessageType.beacon &&
       a.senderId == b.senderId;
 
-  /// Lower ranks are dropped first.
-  static int _dropRank(_Pending p) =>
-      (p.reached ? 0 : 1 << 40) +
-      (p.message.priority.index << 32) +
-      (p.message.expiresAt.millisecondsSinceEpoch >> 10);
+  /// Over capacity, what goes first: the least urgent, of those what a
+  /// peer has taken already, of those what expires soonest. An alarm is the
+  /// last to go, whoever has it.
+  static int _dropOrder(_Pending a, _Pending b) {
+    final p = a.message.priority.index.compareTo(b.message.priority.index);
+    if (p != 0) return p;
+    if (a.reached != b.reached) return a.reached ? -1 : 1;
+    return a.message.expiresAt.compareTo(b.message.expiresAt);
+  }
 
   /// Every sighting is a delivery opportunity, but a burst of sightings
   /// must not turn into a broadcast storm: sightings within [_flushGap] of
@@ -670,12 +697,12 @@ class MeshRouter {
   void _flushSoon(DateTime now) {
     if (_queue.isEmpty || _flushTimer != null) return;
     final last = _lastFlush;
-    final wait =
-        last == null ? Duration.zero : _flushGap - now.difference(last);
-    if (wait <= Duration.zero) {
+    final since = last == null ? _flushGap : now.difference(last);
+    // A clock that was set back says nothing about how long ago that was.
+    if (since.isNegative || since >= _flushGap) {
       _flushNow(now);
     } else {
-      _flushTimer = Timer(wait, () {
+      _flushTimer = Timer(_flushGap - since, () {
         _flushTimer = null;
         if (_running) _flushNow(_now());
       });
@@ -714,6 +741,8 @@ class MeshRouter {
           ...rest.take(_offerBudget),
         ]) {
           if (!_running) break;
+          // A round can take a while: what expired meanwhile stays here.
+          if (p.message.isExpiredAt(_now())) continue;
           p.offered = _round;
           await _offer(p);
           if (_running) _announce(p);
@@ -726,21 +755,24 @@ class MeshRouter {
     }
   }
 
-  /// Unreached first, then by priority, then newest first.
+  /// The most urgent first, of those what no peer has taken yet, of those
+  /// the newest: a newcomer gets the alarm before any routine message,
+  /// whoever has the alarm already.
   static int _offerOrder(_Pending a, _Pending b) {
-    if (a.reached != b.reached) return a.reached ? 1 : -1;
     final p = b.message.priority.index.compareTo(a.message.priority.index);
-    return p != 0 ? p : b.message.createdAt.compareTo(a.message.createdAt);
+    if (p != 0) return p;
+    if (a.reached != b.reached) return a.reached ? 1 : -1;
+    return b.message.createdAt.compareTo(a.message.createdAt);
   }
 
-  /// Transports hunt for peers harder exactly while something waits for
-  /// its first identified peer.
+  /// Transports hunt for peers harder exactly while one of this user's own
+  /// messages waits for its first identified peer.
   void _updateUrgency() {
     // Background chatter (low priority) waits for the next ordinary scan
     // window: it must not keep the radio open and drain the battery.
     final urgent = _running &&
-        _queue.any(
-            (p) => !p.reached && p.message.priority != MessagePriority.low);
+        _queue
+            .any((p) => _waits(p) && p.message.priority != MessagePriority.low);
     for (final t in _transports) {
       t.setUrgentDiscovery(urgent);
     }

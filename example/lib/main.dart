@@ -8,14 +8,22 @@ void main() => runApp(const ExampleApp());
 
 /// Minimal chat over the mesh. Every phone running this example with the
 /// same demo key joins the same network; nothing else can read it.
-class ExampleApp extends StatefulWidget {
+class ExampleApp extends StatelessWidget {
   const ExampleApp({super.key});
 
   @override
-  State<ExampleApp> createState() => _ExampleAppState();
+  Widget build(BuildContext context) => const MaterialApp(home: ChatPage());
 }
 
-class _ExampleAppState extends State<ExampleApp> {
+/// The chat screen. It owns the one [MeshNetwork] of the app.
+class ChatPage extends StatefulWidget {
+  const ChatPage({super.key});
+
+  @override
+  State<ChatPage> createState() => _ChatPageState();
+}
+
+class _ChatPageState extends State<ChatPage> {
   // A real app distributes its key out of band (QR code, pre-shared, …).
   static final _demoKey = List<int>.generate(32, (i) => i * 37 % 256);
 
@@ -66,10 +74,10 @@ class _ExampleAppState extends State<ExampleApp> {
           );
         }
       }
-      setState(() => _running = _mesh.isRunning);
     } catch (e) {
       _snack('Mesh ${_running ? 'stop' : 'start'} failed: $e');
     }
+    if (mounted) setState(() => _running = _mesh.isRunning);
   }
 
   Future<void> _send() async {
@@ -103,55 +111,49 @@ class _ExampleAppState extends State<ExampleApp> {
 
   @override
   Widget build(BuildContext context) {
-    return MaterialApp(
-      home: Builder(
-        builder: (context) => Scaffold(
-          appBar: AppBar(
-            title: Text(
-              _running
-                  ? 'Mesh · ${_mesh.neighborCount} in range · ${_mesh.onlineNodeCount} known'
-                  : 'Mesh offline',
-            ),
-            actions: [
-              IconButton(
-                icon: Icon(_running ? Icons.stop : Icons.play_arrow),
-                onPressed: _toggle,
-              ),
-            ],
-          ),
-          body: _messages.isEmpty
-              ? const Center(child: Text('No messages yet'))
-              : ListView.builder(
-                  itemCount: _messages.length,
-                  itemBuilder: (_, i) {
-                    final m = _messages[i];
-                    final mine = m.senderId == _mesh.userId;
-                    return ListTile(
-                      leading: Icon(
-                        m.type == MessageType.sos
-                            ? Icons.warning
-                            : Icons.message,
-                        color: m.type == MessageType.sos ? Colors.red : null,
-                      ),
-                      title: Text(m.payload),
-                      subtitle: Text(
-                        mine
-                            ? (_sent.contains(m.id)
-                                ? 'me · sent'
-                                : 'me · waiting for a phone in range')
-                            : '${m.senderName} · ${m.hopCount} hops',
-                      ),
-                    );
-                  },
-                ),
-          floatingActionButton: _running
-              ? FloatingActionButton(
-                  onPressed: _send,
-                  child: const Icon(Icons.send),
-                )
-              : null,
+    return Scaffold(
+      appBar: AppBar(
+        title: Text(
+          _running
+              ? 'Mesh · ${_mesh.neighborCount} in range · ${_mesh.onlineNodeCount} known'
+              : 'Mesh offline',
         ),
+        actions: [
+          IconButton(
+            icon: Icon(_running ? Icons.stop : Icons.play_arrow),
+            onPressed: _toggle,
+          ),
+        ],
       ),
+      body: _messages.isEmpty
+          ? const Center(child: Text('No messages yet'))
+          : ListView.builder(
+              itemCount: _messages.length,
+              itemBuilder: (_, i) {
+                final m = _messages[i];
+                final mine = m.senderId == _mesh.userId;
+                return ListTile(
+                  leading: Icon(
+                    m.type == MessageType.sos ? Icons.warning : Icons.message,
+                    color: m.type == MessageType.sos ? Colors.red : null,
+                  ),
+                  title: Text(m.payload),
+                  subtitle: Text(
+                    mine
+                        ? (_sent.contains(m.id)
+                            ? 'me · sent'
+                            : 'me · waiting for a phone in range')
+                        : '${m.senderName} · ${m.hopCount} hops',
+                  ),
+                );
+              },
+            ),
+      floatingActionButton: _running
+          ? FloatingActionButton(
+              onPressed: _send,
+              child: const Icon(Icons.send),
+            )
+          : null,
     );
   }
 }

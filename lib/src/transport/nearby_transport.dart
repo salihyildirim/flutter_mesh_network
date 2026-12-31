@@ -37,6 +37,9 @@ class NearbyTransport implements MeshTransport {
 
   static const _channel = MethodChannel('flutter_mesh_network/nearby');
 
+  /// The transport the native side reports to: the one started last.
+  static NearbyTransport? _listener;
+
   /// What the app's platform setup lacks for this transport under
   /// [serviceName] (Android: manifest permissions; iOS: the Bonjour service
   /// declaration in Info.plist), or `null` when nothing is known to be wrong.
@@ -104,6 +107,7 @@ class NearbyTransport implements MeshTransport {
         MeshLogger.nearby('Nearby not available');
         return false;
       }
+      _listener = this;
       _channel.setMethodCallHandler(_onNative);
       // Discovery carries only the user id; names and positions travel
       // inside (sealable) messages.
@@ -171,7 +175,11 @@ class NearbyTransport implements MeshTransport {
   @override
   Future<void> dispose() async {
     await stop();
-    _channel.setMethodCallHandler(null);
+    // Not a successor's handler: one may have started meanwhile.
+    if (identical(_listener, this)) {
+      _listener = null;
+      _channel.setMethodCallHandler(null);
+    }
     await _messages.close();
     await _sightings.close();
     await _activity.close();

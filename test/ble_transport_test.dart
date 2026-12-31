@@ -6,6 +6,7 @@
 
 import 'dart:async';
 
+import 'package:fake_async/fake_async.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_blue_plus/flutter_blue_plus.dart' show FlutterBluePlus;
 import 'package:flutter_blue_plus_platform_interface/flutter_blue_plus_platform_interface.dart';
@@ -139,6 +140,35 @@ void main() {
         await t
             .broadcast(message('TAHLİYE', priority: MessagePriority.critical)),
         {_tokens.of('a')});
+  });
+
+  test('an alarm goes to the phones that answer before those in back-off',
+      () async {
+    final t = await started();
+    final far = [for (var i = 0; i < 2; i++) phone()..acceptWrites = false];
+    final near = [for (var i = 0; i < 5; i++) phone()];
+    for (final (i, p) in far.indexed) {
+      advertiseAndroid(p, 'far$i');
+    }
+    for (final (i, p) in near.indexed) {
+      advertiseAndroid(p, 'near$i');
+    }
+    await settle();
+    expect(await t.broadcast(message('rutin')), hasLength(5),
+        reason: 'the two at the edge fail, and are in back-off from now on');
+    fbp.log.clear();
+    expect(
+        await t
+            .broadcast(message('TAHLİYE', priority: MessagePriority.critical)),
+        hasLength(5));
+    final order = [
+      for (final l in fbp.log)
+        if (l.startsWith('write ')) l.split(' ')[1]
+    ];
+    final lastNear = order.lastIndexWhere((id) => near.any((p) => p.id == id));
+    final firstFar = order.indexWhere((id) => far.any((p) => p.id == id));
+    expect(firstFar, greaterThan(lastNear),
+        reason: 'a connect that probably fails costs seconds: $order');
   });
 
   test('a job walking many targets yields to an alarm queued meanwhile',
@@ -887,6 +917,258 @@ void main() {
     await Future<void>.delayed(const Duration(milliseconds: 120));
     expect(fine.status.advertiseFailed, isFalse);
     expect(fine.status.discoverable, isTrue);
+  });
+
+  test(
+      'an alarm goes over the address that answers when a phone is known under two',
+      () async {
+    final t = await started();
+    // The phone holds a link to us from an address that no longer answers,
+    // and advertises from another.
+    final dead = phone()..reachable = false;
+    final live = phone();
+    await fromNative('onBleConnected', {'deviceId': dead.id});
+    await fromNative('onBleData',
+        {'deviceId': dead.id, 'data': Uint8List.fromList(identityOf('p'))});
+    advertiseAndroid(live, 'p');
+    await settle();
+    expect(await t.broadcast(message('rutin')), isEmpty,
+        reason: 'the link it holds is tried first, and fails');
+    expect(
+        await t
+            .broadcast(message('TAHLİYE', priority: MessagePriority.critical)),
+        {_tokens.of('p')},
+        reason: 'not the address in back-off while another one is fresh');
+    expect(live.writes, isNotEmpty);
+  });
+
+  test('stop() takes the peripheral down before it closes the links', () async {
+    final t = await started();
+    final peer = phone();
+    advertiseAndroid(peer, 'p');
+    await settle();
+    expect(await t.broadcast(message('x')), hasLength(1));
+    int? closedAtStop;
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(_channel, (call) async {
+      if (call.method == 'stop') closedAtStop ??= peer.disconnects;
+      return call.method == 'start' ? true : null;
+    });
+    await t.stop();
+    expect(closedAtStop, 0,
+        reason: 'closing links takes seconds: nothing may be acknowledged '
+            'or connect to this phone meanwhile');
+    expect(peer.disconnects, 1);
+  });
+
+  test('a frame whose second half arrives while stop() runs is not lost',
+      () async {
+    final t = await started();
+    final got = <String>[];
+    t.messages.listen((m) => got.add(m.payload));
+    final frame =
+        MeshCodec(_config).encode(message('yarım', from: 'x'), now: now);
+    final half = frame.length ~/ 2;
+    const id = 'CENTRAL-2';
+    await fromNative('onBleData',
+        {'deviceId': id, 'data': Uint8List.sublistView(frame, 0, half)});
+
+    final serving = Completer<void>();
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(_channel, (call) async {
+      if (call.method == 'stop') await serving.future;
+      return call.method == 'start' ? true : null;
+    });
+    final stopped = t.stop();
+    await settle(); // the peripheral still serves: its stop has not returned
+    await fromNative('onBleData',
+        {'deviceId': id, 'data': Uint8List.sublistView(frame, half)});
+    serving.complete();
+    await stopped;
+    expect(got, ['yarım'],
+        reason: 'the sender was told that both halves arrived');
+  });
+
+  test(
+      'a central that connects while the transport stops is gone after the next start',
+      () async {
+    for (final hops in [0, 2, 4, 8]) {
+      final t = await started(config: _fast);
+      final peer = phone();
+      advertiseAndroid(peer, 'p');
+      await settle();
+      // An open link: stopping takes a while.
+      expect(await t.broadcast(message('x')), hasLength(1));
+      final ghost = address();
+      final stopping = t.stop();
+      for (var i = 0; i < hops; i++) {
+        await Future<void>.value();
+      }
+      await fromNative('onBleConnected', {'deviceId': ghost});
+      await fromNative('onBleData',
+          {'deviceId': ghost, 'data': Uint8List.fromList(identityOf('g'))});
+      await stopping;
+
+      final seen = <String?>[];
+      final sub = t.sightings.listen((s) => seen.add(s.token));
+      await t.start(userId: 'me');
+      await Future<void>.delayed(const Duration(milliseconds: 180)); // ticks
+      await sub.cancel();
+      expect(seen, isNot(contains(_tokens.of('g'))),
+          reason: 'connected $hops microtasks into stop()');
+      await t.stop();
+    }
+  });
+
+  test('a peripheral report that arrives after stop() changes nothing',
+      () async {
+    final t = await started();
+    await fromNative(
+        'onPeripheralState', {'advertising': true, 'serving': true});
+    expect(t.status.discoverable, isTrue);
+    await t.stop();
+    await fromNative(
+        'onPeripheralState', {'advertising': true, 'serving': true});
+    expect(t.isActive, isFalse);
+    expect(t.status.discoverable, isFalse);
+  });
+
+  test(
+      'a mesh created while the previous one still lets go of the radio starts after it',
+      () async {
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    const config = MeshConfig(persistData: false);
+    final first = MeshNetwork(config: config);
+    await first.start(userId: 'me', userName: 'Me');
+
+    final gate = Completer<void>();
+    final calls = <String>[];
+    messenger.setMockMethodCallHandler(_channel, (call) async {
+      calls.add(call.method);
+      if (call.method == 'stop') await gate.future; // closing takes a while
+      return call.method == 'start' ? true : null;
+    });
+    final gone = first.dispose(); // not awaited, as in a State.dispose
+    final second = MeshNetwork(config: config);
+    addTearDown(second.dispose);
+    final up = second.start(userId: 'me', userName: 'Me');
+    await settle();
+    expect(calls, ['stop'],
+        reason: 'the new mesh waits: the old one still holds the radio');
+    gate.complete();
+    await gone;
+    await up;
+    expect(calls.where((m) => m == 'start' || m == 'stop'), ['stop', 'start']);
+    await fromNative(
+        'onPeripheralState', {'advertising': true, 'serving': true});
+    expect(second.bleStatus?.discoverable, isTrue,
+        reason: 'it hears the native side: its handler was not taken away');
+  });
+
+  test('what another zone left half closed does not hold the next mesh back',
+      () async {
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    const config = MeshConfig(persistData: false);
+    final first = MeshNetwork(config: config);
+    await first.start(userId: 'me', userName: 'Me');
+
+    final stuck = Completer<void>();
+    var held = false;
+    messenger.setMockMethodCallHandler(_channel, (call) async {
+      if (call.method == 'stop' && !held) {
+        held = true;
+        await stuck.future;
+      }
+      return call.method == 'start' ? true : null;
+    });
+    // As after a widget test: the zone it ran in runs nothing any more.
+    final gone = runZoned(first.dispose);
+    final second = MeshNetwork(config: config);
+    await second
+        .start(userId: 'me', userName: 'Me')
+        .timeout(const Duration(seconds: 2));
+    expect(second.isRunning, isTrue);
+
+    await second.dispose();
+    stuck.complete(); // nothing of this test runs on into the next one
+    await gone;
+  });
+
+  test(
+      'a predecessor that never lets go holds the next mesh back ten seconds, no longer',
+      () {
+    fakeAsync((async) {
+      final messenger =
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      const config = MeshConfig(persistData: false);
+      final first = MeshNetwork(config: config);
+      first.start(userId: 'me', userName: 'Me');
+      async.elapse(const Duration(seconds: 1));
+      expect(first.isRunning, isTrue);
+
+      var held = false;
+      messenger.setMockMethodCallHandler(_channel, (call) {
+        if (call.method == 'stop' && !held) {
+          held = true;
+          return Completer<Object?>().future; // never answered
+        }
+        return Future<Object?>.value(call.method == 'start' ? true : null);
+      });
+      first.dispose();
+      final second = MeshNetwork(config: config);
+      second.start(userId: 'me', userName: 'Me');
+      async.elapse(const Duration(seconds: 9));
+      expect(second.isRunning, isFalse, reason: 'it waits for the radio');
+      async.elapse(const Duration(seconds: 2));
+      expect(second.isRunning, isTrue, reason: 'but not for ever');
+      second.dispose();
+      async.elapse(const Duration(seconds: 1));
+    });
+  });
+
+  test(
+      'a transport that is disposed leaves the native side to one started after it',
+      () async {
+    final old = await started();
+    final next = await started();
+    await old.dispose();
+    transports.remove(old);
+    await fromNative(
+        'onPeripheralState', {'advertising': true, 'serving': true});
+    expect(next.status.discoverable, isTrue,
+        reason: 'it still hears the native side');
+  });
+
+  test('dispose completes although a listener of a Bluetooth stream is paused',
+      () async {
+    final mesh = MeshNetwork(config: const MeshConfig(persistData: false));
+    await mesh.start(userId: 'me', userName: 'Me');
+    for (final s in [
+      mesh.onBleStatusChanged.listen((_) {}),
+      mesh.onDeviceSighted.listen((_) {}),
+      mesh.onActiveTransportsChanged.listen((_) {}),
+    ]) {
+      s.pause();
+    }
+    await mesh.dispose().timeout(const Duration(seconds: 2));
+    expect(mesh.isRunning, isFalse);
+  });
+
+  test('a setup answer learned in one zone is there for the next', () async {
+    BleTransport.resetSetupCheck();
+    addTearDown(BleTransport.resetSetupCheck);
+    // As in a widget test: its zone runs nothing once the test has ended.
+    fakeAsync((async) {
+      BleTransport.setupProblem();
+      async.flushMicrotasks();
+    });
+    expect(
+        await BleTransport.setupProblem().timeout(const Duration(seconds: 2)),
+        isNull);
+    expect(native.where((c) => c.method == 'setupProblem'), hasLength(1),
+        reason: 'asked once: the answer cannot change while the app runs');
   });
 
   group('the app takes the scanner (withScannerReleased)', () {

@@ -125,6 +125,13 @@ class MeshNetwork {
 
   static MeshNetwork? _live;
 
+  /// The teardown of the instance disposed last while it runs, and the zone
+  /// it runs in: the next instance shares the native radios with it.
+  static (Future<void>, Zone)? _releasing;
+
+  /// How long [start] waits for that teardown at most.
+  static const _handOver = Duration(seconds: 10);
+
   /// The configuration this network was created with.
   final MeshConfig config;
 
@@ -158,8 +165,9 @@ class MeshNetwork {
   /// sent anything yet (and so have no name).
   int get neighborCount => _router.neighbourCount;
 
-  /// Messages no identified peer has accepted yet; they go out as soon as
-  /// one comes into range.
+  /// This device's own messages that no identified peer has accepted yet;
+  /// they go out as soon as one comes into range. Messages it only carries
+  /// for others are not counted.
   int get pendingCount => _router.pendingCount;
 
   /// All known nodes, keyed by user id.
@@ -207,7 +215,7 @@ class MeshNetwork {
       // A plain Future<void>: callers may chain it as such (e.g. a timeout).
       onCancel: () async {
         for (final s in subs) {
-          await s.cancel();
+          unawaited(s.cancel()); // see MeshRouter.stop
         }
       },
     );
@@ -418,8 +426,9 @@ class MeshNetwork {
   ///
   /// Completes even when no radio could be brought up (Bluetooth off, a
   /// permission denied): the mesh then runs without transports and picks
-  /// them up when they become available. Check [activeTransports] or follow
-  /// [onActiveTransportsChanged] to tell the user.
+  /// Bluetooth up when it becomes available (the experimental nearby
+  /// transport only at the next [start]). Check [activeTransports] or
+  /// follow [onActiveTransportsChanged] to tell the user.
   ///
   /// Throws [StateError] when the app's platform setup makes a configured
   /// transport unusable, with a message that names what to add: on iOS a
@@ -442,6 +451,17 @@ class MeshNetwork {
     return _serial(() async {
       _checkNotDisposed();
       if (_running) return;
+      // An instance disposed just before may still be closing the radios
+      // this one is about to use: its teardown would take them down again.
+      // Not one of another zone, though — what a test that has ended left
+      // behind never gets any further.
+      final releasing = _releasing;
+      if (releasing != null && identical(releasing.$2, Zone.current)) {
+        await releasing.$1.timeout(_handOver, onTimeout: () {
+          MeshLogger.error(
+              'Mesh', 'The previous instance is still closing its radios');
+        });
+      }
       for (final t in _transports) {
         final problem = switch (t) {
           BleTransport() => await BleTransport.setupProblem(),
@@ -451,6 +471,9 @@ class MeshNetwork {
         };
         if (problem != null) throw StateError(problem);
       }
+      // The router first: it has read its store and listens by the time a
+      // radio takes the first message.
+      await _router.start(userId, userName);
       final started = <TransportType>[];
       for (final t in _transports) {
         try {
@@ -462,14 +485,6 @@ class MeshNetwork {
               'Transport ${t.type.name} failed to start (${e.runtimeType})');
         }
       }
-      try {
-        await _router.start(userId, userName);
-      } catch (_) {
-        for (final t in _transports) {
-          await t.stop().catchError((Object _) {});
-        }
-        rethrow;
-      }
       _userId = userId;
       _running = true;
       MeshLogger.mesh(started.isEmpty
@@ -479,32 +494,49 @@ class MeshNetwork {
   }
 
   /// Stops the mesh; [start] may be called again. Live messages stay in
-  /// the store and are offered again after the next [start].
+  /// the store and are offered again after the next [start] (the 200 most
+  /// urgent, if there are more).
   Future<void> stop() => _serial(() async {
         if (!_running) return;
         _running = false;
-        await _router.stop();
+        // The radios first: while one is up it takes what peers write to
+        // it, and the router must still be there for that.
         for (final t in _transports) {
           await t.stop().catchError((Object e) {
             MeshLogger.error('Mesh',
                 'Transport ${t.type.name} failed to stop (${e.runtimeType})');
           });
         }
+        await _router.stop();
         MeshLogger.mesh('Stopped');
       });
 
   /// Releases all resources. The instance cannot be used afterwards.
-  Future<void> dispose() => _serial(() async {
-        if (_disposed) return;
-        _running = false;
-        _disposed = true;
-        if (identical(_live, this)) _live = null;
-        await _router.dispose();
-        for (final t in _transports) {
-          await t.dispose().catchError((Object _) {});
-        }
-        await _store.close().catchError((Object _) {});
+  ///
+  /// Another instance may be created at once; its [start] waits, ten
+  /// seconds at most, until this one has let go of the radios.
+  Future<void> dispose() {
+    final done = _serial(() async {
+      if (_disposed) return;
+      _running = false;
+      _disposed = true;
+      for (final t in _transports) {
+        await t.dispose().catchError((Object _) {});
+      }
+      await _router.dispose();
+      await _store.close().catchError((Object _) {});
+    });
+    if (identical(_live, this)) {
+      _live = null;
+      late final Future<void> released;
+      released =
+          done.then<void>((_) {}, onError: (Object _) {}).whenComplete(() {
+        if (identical(_releasing?.$1, released)) _releasing = null;
       });
+      _releasing = (released, Zone.current);
+    }
+    return done;
+  }
 
   Future<void> _serial(Future<void> Function() action) {
     final next = _lifecycle.then((_) => action());

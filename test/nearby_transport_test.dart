@@ -172,6 +172,18 @@ void main() {
     await receiver.dispose();
   });
 
+  test(
+      'a transport that is disposed leaves the native side to one started after it',
+      () async {
+    final old = await started(), next = await started();
+    final seen = <String?>[];
+    next.sightings.listen((s) => seen.add(s.userId));
+    await old.dispose();
+    await fromNative('onPeerDiscovered', {'id': 'b'});
+    await pumpEventQueue();
+    expect(seen, ['b'], reason: 'it still hears the native side');
+  });
+
   test('discovery reports the peer by user id', () async {
     final t = await started();
     final seen = <PeerSighting>[];

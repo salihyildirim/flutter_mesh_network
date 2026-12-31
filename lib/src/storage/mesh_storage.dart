@@ -37,6 +37,11 @@ class SqliteMeshStore implements MeshStore {
           await db.execute('DROP TABLE IF EXISTS nodes');
           await _createNodes(db);
         }
+        // What 0.1.x stored is history: sent out again it would raise an
+        // SOS the user has long cancelled (0.1.x kept no cancellation).
+        if (from < 2) {
+          await db.execute('UPDATE messages SET expiresAt = createdAt');
+        }
       },
     );
   }

@@ -115,6 +115,9 @@ void main() {
     expect(atOpen, isEmpty);
     expect(ada.isAccepted(sent.id), isFalse,
         reason: 'nobody of this network took it');
+    expect(
+        [ada.neighborCount, eve.neighborCount, open.neighborCount], [0, 0, 0],
+        reason: 'another network is not a neighbour');
   });
 
   test('a device started after it came into range is found when it starts',
@@ -130,6 +133,20 @@ void main() {
     await late.start(userId: 'late', userName: 'Late');
     await settle();
     expect(atLate.single.payload, 'early');
+    expect([ada.neighborCount, late.neighborCount], [1, 1],
+        reason: 'each has found the other');
+  });
+
+  test('what waited through a stop goes out when the device starts in range',
+      () async {
+    final ada = await device('ada'), bob = await device('bob');
+    final atBob = inbox(bob);
+    await ada.sendText('queued'); // nobody in range
+    await ada.stop();
+    sim.connect(ada, bob);
+    await ada.start(userId: 'ada', userName: 'Ada');
+    await settle();
+    expect(atBob.single.payload, 'queued');
   });
 
   test(
@@ -168,6 +185,32 @@ void main() {
     await settle();
     expect(atBob, isEmpty);
     expect(atCem, isEmpty);
+  });
+
+  testWidgets('in a widget test, devices stop and dispose on the fake clock',
+      (tester) async {
+    final sim = MeshSimulator();
+    final ada = sim.device(), bob = sim.device();
+    await ada.start(userId: 'ada', userName: 'Ada');
+    await bob.start(userId: 'bob', userName: 'Bob');
+    sim.connect(ada, bob);
+    final atBob = <String>[];
+    bob.onMessage.listen((m) => atBob.add(m.payload));
+    final transports = ada.onActiveTransportsChanged.listen((_) {});
+    await ada.sendText('hello');
+    await tester.pump();
+    expect(atBob, ['hello']);
+
+    // Not awaited here: where one of them hangs, the test says which.
+    final done = <String>[];
+    transports.cancel().then((_) => done.add('cancel'));
+    ada.stop().then((_) => done.add('stop'));
+    await tester.pump();
+    ada.dispose().then((_) => done.add('dispose ada'));
+    bob.dispose().then((_) => done.add('dispose bob'));
+    await tester.pump();
+    expect(done, ['cancel', 'stop', 'dispose ada', 'dispose bob']);
+    // The test ends without "A Timer is still pending": nothing was left.
   });
 
   test('misuse fails loudly', () async {

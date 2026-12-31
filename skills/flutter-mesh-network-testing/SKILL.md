@@ -29,6 +29,8 @@ expiry and encryption run exactly as on phones.
 * When a second device comes into range within two seconds of another,
   queued messages reach it up to two seconds later. Await the effect with
   the default test timeout instead of asserting at once.
+* In `testWidgets`, `await tester.pump()` delivers what was sent; devices
+  start, stop and dispose on the fake clock.
 * `onMessage` reports a device's own messages too. Filter on `senderId` in
   assertions.
 * Dispose every device in `tearDown`.
